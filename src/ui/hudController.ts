@@ -442,9 +442,9 @@ export class HudController {
     if (s.phase === 'boss_choice') {
       this.overlayLayer.innerHTML = `
         <div class="modal-panel is-victory">
-          <div class="eyebrow" style="color:#FFB020">CORE WARDEN DESTROYED · ${fmtTime(s.runTimeSec)}</div>
+          <div class="eyebrow" style="color:#FFB020">MIRROR SELF SHATTERED · ${fmtTime(s.runTimeSec)}</div>
           <h2>VAULT FRACTURED</h2>
-          <p class="modal-sub">Bank your victory bonus (+80 ◆) and ascend — or push deeper into Endless Overdrive.</p>
+          <p class="modal-sub">You beat your own build. Bank your victory bonus (+80 ◆) and ascend — or push deeper into Endless Overdrive.</p>
           <div class="modal-actions">
             <button class="btn-primary" id="btn-ascend">ASCEND (+80 ◆)</button>
             <button class="btn-violet" id="btn-endless">ENDLESS OVERDRIVE</button>

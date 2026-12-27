@@ -260,7 +260,7 @@ export const HEAT_PHASES: Record<HeatPhaseId, HeatPhaseConfig> = {
   fracture: {
     id: 'fracture',
     label: 'FRACTURE',
-    subtitle: 'CORE WARDEN DEPLOYED',
+    subtitle: 'MIRROR PROTOCOL ENGAGED',
     accentHex: '#FF2A55',
     accentNum: 0xff2a55,
     washHex: '#2a0610',

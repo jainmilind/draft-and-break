@@ -18,7 +18,24 @@ import {
   UpgradeKey,
 } from './types';
 
-type EnemyKind = 'striker' | 'rifleman' | 'bruiser' | 'splicer' | 'miniboss' | 'boss';
+type EnemyKind = 'striker' | 'rifleman' | 'bruiser' | 'splicer' | 'miniboss' | 'boss' | 'mirror';
+
+interface MirrorBuild {
+  weaponName: string;
+  weaponColorNum: number;
+  pellets: number;
+  spreadRad: number;
+  fireRate: number;
+  bulletSpeed: number;
+  bulletRadius: number;
+  bulletScale: number;
+  damage: number;
+  moveSpeed: number;
+  dashDistance: number;
+  dashCooldown: number;
+  dashShieldGain: number;
+  hasGlassCannon: boolean;
+}
 
 interface EnemyEntity {
   sprite: Phaser.GameObjects.Image;
@@ -43,6 +60,13 @@ interface EnemyEntity {
   hitFlash: number;
   phase: number;
   spinAngle: number;
+  mirror?: MirrorBuild;
+  dashTimer?: number;
+  dashCdTimer?: number;
+  dashDirX?: number;
+  dashDirY?: number;
+  strafeSign?: number;
+  ghostTimer?: number;
 }
 
 interface BulletEntity {
@@ -632,8 +656,8 @@ export class VaultScene extends Phaser.Scene {
       t += Math.max(0.22, 0.88 - wave * 0.055);
     }
 
-    // Mini-bosses on Waves 3, 6, 9, and Endless multiples of 3!
-    if (wave % 3 === 0 && wave !== 10) {
+    // Wave 3 & 6: Mini-bosses; Wave 9: CORE WARDEN titan; Wave 10: MIRROR SELF (your exact build!)
+    if (wave === 3 || wave === 6 || (wave > 10 && wave % 3 === 0 && wave % 5 !== 0)) {
       const names = ['GATE ENFORCER', 'VOLT RAVAGER', 'VOID ARBITER', 'OMEGA SENTINEL'];
       const name = names[Math.min(names.length - 1, Math.floor(wave / 3) - 1)];
       queue.unshift({
@@ -642,21 +666,25 @@ export class VaultScene extends Phaser.Scene {
         delay: 0.55,
         name,
       });
+    } else if (wave === 9) {
+      queue.unshift({
+        kind: 'boss',
+        gateIndex: 0,
+        delay: 0.65,
+        name: 'CORE WARDEN',
+      });
     }
 
-    // Wave 10: THE CORE WARDEN final boss!
-    if (wave === 10) {
+    // Wave 10 (and Endless multiples of 5!): FIGHT YOURSELF — exact mirror clone of your build!
+    if (wave === 10 || (wave > 10 && wave % 5 === 0)) {
       queue.length = 0;
-      queue.push({ kind: 'boss', gateIndex: 0, delay: 0.65, name: 'CORE WARDEN' });
-      // Escort squad keeps pressure high during the boss fight
-      const escorts = Math.round(5 * enemyCountMult);
-      for (let i = 0; i < escorts; i++) {
-        queue.push({
-          kind: i % 2 === 0 ? 'rifleman' : 'splicer',
-          gateIndex: (i + 1) % 4,
-          delay: 1.8 + i * 0.55,
-        });
-      }
+      const wName = this.runState.getWeapon().name;
+      queue.push({
+        kind: 'mirror',
+        gateIndex: 0,
+        delay: 0.75,
+        name: `MIRROR SELF · ${wName}`,
+      });
     }
 
     // Sort by spawn delay
@@ -667,6 +695,33 @@ export class VaultScene extends Phaser.Scene {
   private getEnemyDamageScale(wave: number): number {
     if (wave <= 2) return 1 + (wave - 1) * 0.14;
     return 1 + (wave - 1) * 0.22 + Math.pow(Math.max(0, wave - 4), 1.32) * 0.1;
+  }
+
+  private captureMirrorBuild(): MirrorBuild {
+    const profile = this.persistence.getProfile();
+    const stats = this.runState.computeStats(profile);
+    const w = this.runState.getWeapon();
+    const rawBulletDmg = w.damage * stats.damageMult;
+    const hasGlass = this.runState.getStack('glass_cannon') > 0;
+    // Balanced so your broken build hits scary hard without unfair instant one-shots
+    const mirrorDmg = Math.max(10, Math.min(30, Math.round(rawBulletDmg * 0.24)));
+    const mirrorFireRate = Math.max(1.2, Math.min(4.8, w.fireRate * stats.fireRateMult * 0.52));
+    return {
+      weaponName: w.name,
+      weaponColorNum: w.colorNum,
+      pellets: Math.max(1, Math.min(5, w.pellets)),
+      spreadRad: Math.max(0.05, w.spreadRad),
+      fireRate: mirrorFireRate,
+      bulletSpeed: Math.max(300, Math.min(500, Math.round(w.projectileSpeed * 0.54))),
+      bulletRadius: Math.max(6.5, Math.min(10.5, w.bulletRadius * stats.bulletScale)),
+      bulletScale: Math.max(0.9, Math.min(1.5, stats.bulletScale)),
+      damage: mirrorDmg,
+      moveSpeed: Math.max(195, Math.min(380, Math.round(stats.moveSpeed * 0.92))),
+      dashDistance: Math.max(145, Math.min(270, Math.round(stats.dashDistance * 0.92))),
+      dashCooldown: Math.max(1.4, Math.min(3.2, stats.dashCooldown * 1.65)),
+      dashShieldGain: Math.min(42, Math.round(stats.dashShieldGain * 0.65)),
+      hasGlassCannon: hasGlass,
+    };
   }
 
   private spawnEnemy(kind: EnemyKind, gateIndex: number, name?: string): void {
@@ -686,6 +741,7 @@ export class VaultScene extends Phaser.Scene {
     let damage = Math.round(12 * scaleDmg);
     let shardValue = 2;
     let barW = 32;
+    let mirrorBuild: MirrorBuild | undefined;
 
     if (kind === 'rifleman') {
       tex = 'enemy_rifleman';
@@ -721,33 +777,56 @@ export class VaultScene extends Phaser.Scene {
       tex = 'enemy_boss';
       radius = 48;
       const endlessBossMult = wave > 10 ? Math.pow(1.2, wave - 10) : 1;
-      maxHp = Math.round(2900 * stats.bossHpMult * endlessBossMult);
+      maxHp = Math.round(2400 * stats.bossHpMult * endlessBossMult);
       speed = 98;
-      damage = Math.round(24 * Math.min(2.2, scaleDmg * 0.65));
-      shardValue = 65;
+      damage = Math.round(22 * Math.min(2.0, scaleDmg * 0.65));
+      shardValue = 55;
       barW = 90;
+    } else if (kind === 'mirror') {
+      mirrorBuild = this.captureMirrorBuild();
+      tex = 'clone_unit';
+      radius = 24;
+      const endlessMult = wave > 10 ? Math.pow(1.24, wave - 10) : 1;
+      const glassMult = mirrorBuild.hasGlassCannon ? 0.8 : 1.0;
+      maxHp = Math.round(
+        Math.max(1900, (this.maxHp + this.maxShield) * 14.5) * stats.bossHpMult * endlessMult * glassMult,
+      );
+      speed = mirrorBuild.moveSpeed;
+      damage = mirrorBuild.damage;
+      shardValue = 80;
+      barW = 70;
+      this.showToast(`MIRROR PROTOCOL · ${mirrorBuild.weaponName}`, '#B54CFF', 2.6);
     }
 
-    const sprite = this.add.image(sx, sy, tex).setDepth(kind === 'boss' ? 12 : 10);
+    const sprite = this.add.image(sx, sy, tex).setDepth(kind === 'boss' || kind === 'mirror' ? 12 : 10);
     if (kind === 'miniboss') {
       sprite.setScale(1.42).setTint(PALETTE.violet);
+    } else if (kind === 'mirror') {
+      sprite.setScale(1.32);
     }
 
     const hpBarBg = this.add
       .rectangle(sx, sy - radius - 10, barW, 5, 0x0b0f17, 0.85)
       .setDepth(14)
-      .setVisible(kind !== 'boss');
+      .setVisible(kind !== 'boss' && kind !== 'mirror');
     const hpBarFill = this.add
       .rectangle(sx, sy - radius - 10, barW, 5, kind === 'miniboss' ? PALETTE.violet : PALETTE.crimson, 0.95)
       .setDepth(15)
-      .setVisible(kind !== 'boss');
+      .setVisible(kind !== 'boss' && kind !== 'mirror');
 
     const telegraph =
-      kind === 'rifleman' || kind === 'miniboss' || kind === 'boss'
+      kind === 'rifleman' || kind === 'miniboss' || kind === 'boss' || kind === 'mirror'
         ? this.add.graphics().setDepth(4)
         : undefined;
 
-    this.spawnShockwave(sx, sy, kind === 'boss' ? PALETTE.crimson : PALETTE.crimson, 10, radius * 2.2, 0.32);
+    this.spawnShockwave(
+      sx,
+      sy,
+      kind === 'mirror' ? PALETTE.violet : PALETTE.crimson,
+      10,
+      radius * (kind === 'mirror' ? 3.5 : 2.2),
+      0.38,
+    );
 
     this.enemies.push({
       sprite,
@@ -766,12 +845,19 @@ export class VaultScene extends Phaser.Scene {
       speed,
       damage,
       shardValue,
-      attackTimer: 1.0 + Math.random() * 0.8,
+      attackTimer: kind === 'mirror' ? 0.9 : 1.0 + Math.random() * 0.8,
       telegraphTimer: 0,
       aimAngle: 0,
       hitFlash: 0,
       phase: 1,
       spinAngle: 0,
+      mirror: mirrorBuild,
+      dashTimer: 0,
+      dashCdTimer: mirrorBuild ? mirrorBuild.dashCooldown * 0.8 : 0,
+      dashDirX: 0,
+      dashDirY: 0,
+      strafeSign: Math.random() < 0.5 ? 1 : -1,
+      ghostTimer: 0,
     });
   }
 
@@ -857,7 +943,7 @@ export class VaultScene extends Phaser.Scene {
       if (this.toastTimer <= 0) this.toastText = null;
     }
 
-    const isBossActive = this.enemies.some((e) => e.kind === 'boss' || e.kind === 'miniboss');
+    const isBossActive = this.enemies.some((e) => e.kind === 'boss' || e.kind === 'miniboss' || e.kind === 'mirror');
     this.arena.update(dt, isBossActive);
     this.updateShockwaves(dt);
 
@@ -1277,6 +1363,106 @@ export class VaultScene extends Phaser.Scene {
           }
           this.spawnShockwave(e.x, e.y, PALETTE.crimson, 26, 165, 0.36);
         }
+      } else if (e.kind === 'mirror' && e.mirror) {
+        // MIRROR SELF — fights you with YOUR EXACT drafted weapon, speed, dash & build!
+        const mb = e.mirror;
+        const hpRatio = e.hp / e.maxHp;
+        if (hpRatio < 0.5 && e.phase === 1) {
+          e.phase = 2;
+          this.showToast('MIRROR SELF — OVERCLOCKED', '#FF2A55', 2.4);
+          this.spawnShockwave(e.x, e.y, PALETTE.violet, 26, 320, 0.6);
+          this.cameras.main.shake(280, 0.011);
+          // Overclock pulse ring!
+          for (let k = 0; k < 14; k++) {
+            const a = (k * Math.PI * 2) / 14;
+            this.fireEnemyBullet(e.x, e.y, a, 320, mb.damage, 8, PALETTE.violet);
+          }
+          e.strafeSign = -(e.strafeSign ?? 1);
+        }
+
+        // Dash logic mirroring your Low-G Thrusters / Kinetic Shield!
+        e.dashCdTimer = (e.dashCdTimer ?? 0) - dt;
+        if ((e.dashTimer ?? 0) > 0) {
+          e.dashTimer = (e.dashTimer ?? 0) - dt;
+          const dashSpeed = mb.dashDistance / 0.17;
+          e.vx = (e.dashDirX ?? 0) * dashSpeed;
+          e.vy = (e.dashDirY ?? 0) * dashSpeed;
+          e.ghostTimer = (e.ghostTimer ?? 0) - dt;
+          if ((e.ghostTimer ?? 0) <= 0) {
+            e.ghostTimer = 0.032;
+            const g = this.add
+              .image(e.x, e.y, 'clone_unit')
+              .setScale(1.32)
+              .setRotation(angleToPlayer)
+              .setAlpha(0.5)
+              .setTint(PALETTE.violet)
+              .setDepth(10);
+            this.tweens.add({ targets: g, alpha: 0, duration: 220, onComplete: () => g.destroy() });
+          }
+        } else {
+          // Smart tactical strafe keeping mid-range duel distance!
+          const desired = 215;
+          const radial = dist > desired + 45 ? 0.78 : dist < desired - 55 ? -0.75 : 0;
+          const sSign = e.strafeSign ?? 1;
+          const tx = -dirY * sSign;
+          const ty = dirX * sSign;
+          const spd = mb.moveSpeed * (e.phase === 2 ? 1.18 : 1);
+          e.vx = Phaser.Math.Linear(e.vx, (dirX * radial + tx * 0.9) * spd, dt * 6);
+          e.vy = Phaser.Math.Linear(e.vy, (dirY * radial + ty * 0.9) * spd, dt * 6);
+
+          if ((e.dashCdTimer ?? 0) <= 0) {
+            e.dashCdTimer = mb.dashCooldown * (e.phase === 2 ? 0.75 : 1);
+            e.dashTimer = 0.17;
+            // Dash perpendicular or away from player to flank
+            e.strafeSign = -sSign;
+            const dAngle = Math.atan2(ty, tx) + (dist < 160 ? Math.PI * 0.3 * sSign : 0);
+            e.dashDirX = Math.cos(dAngle);
+            e.dashDirY = Math.sin(dAngle);
+            this.spawnShockwave(e.x, e.y, PALETTE.violet, 12, 68, 0.25);
+            if (mb.dashShieldGain > 0) {
+              // Mirrors Kinetic Shield card!
+              e.hp = Math.min(e.maxHp, e.hp + mb.dashShieldGain * 2);
+              this.spawnBurst(e.x, e.y, PALETTE.amber, 7, 130);
+            }
+          }
+        }
+
+        e.sprite.setRotation(angleToPlayer);
+
+        // Telegraph aim line right before firing your mirrored weapon volley!
+        e.attackTimer -= dt;
+        const rof = mb.fireRate * (e.phase === 2 ? 1.28 : 1);
+        if (e.attackTimer <= 0.22 && e.attackTimer > 0) {
+          e.telegraph?.lineStyle(2, PALETTE.crimson, 0.52);
+          e.telegraph?.beginPath();
+          e.telegraph?.moveTo(e.x, e.y);
+          e.telegraph?.lineTo(e.x + Math.cos(angleToPlayer) * 290, e.y + Math.sin(angleToPlayer) * 290);
+          e.telegraph?.strokePath();
+        } else if (e.attackTimer <= 0) {
+          e.attackTimer = 1 / rof;
+          const count = mb.pellets;
+          const mx = e.x + Math.cos(angleToPlayer) * 28;
+          const my = e.y + Math.sin(angleToPlayer) * 28;
+          for (let s = 0; s < count; s++) {
+            const offset =
+              count === 1
+                ? (Math.random() - 0.5) * mb.spreadRad * 0.8
+                : ((s / (count - 1)) - 0.5) * mb.spreadRad * 2.1;
+            const a = angleToPlayer + offset;
+            // Crimson-violet mirror rounds so you can always distinguish enemy vs own cyan shots!
+            this.fireEnemyBullet(
+              mx,
+              my,
+              a,
+              mb.bulletSpeed,
+              mb.damage,
+              mb.bulletRadius,
+              e.phase === 2 ? PALETTE.violet : PALETTE.crimson,
+            );
+          }
+          this.sparkEmitter.setParticleTint(PALETTE.crimson);
+          this.sparkEmitter.emitParticleAt(mx, my, 2);
+        }
       }
 
       // Soft separation between enemies so they read clearly
@@ -1403,7 +1589,7 @@ export class VaultScene extends Phaser.Scene {
     e.sprite.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
 
     const blen = Math.hypot(bvx, bvy) || 1;
-    const kbResist = e.kind === 'boss' ? 0.05 : e.kind === 'miniboss' ? 0.15 : e.kind === 'bruiser' ? 0.38 : 1;
+    const kbResist = e.kind === 'boss' || e.kind === 'mirror' ? 0.06 : e.kind === 'miniboss' ? 0.15 : e.kind === 'bruiser' ? 0.38 : 1;
     e.vx += (bvx / blen) * knockback * kbResist;
     e.vy += (bvy / blen) * knockback * kbResist;
 
@@ -1454,38 +1640,43 @@ export class VaultScene extends Phaser.Scene {
       this.killHasteTimer = 1.6;
     }
 
-    const isBig = e.kind === 'boss' || e.kind === 'miniboss' || e.kind === 'bruiser';
+    const isFinalBoss = e.kind === 'mirror';
+    const isBig = isFinalBoss || e.kind === 'boss' || e.kind === 'miniboss' || e.kind === 'bruiser';
     vaultAudio.playHit(true);
     this.spawnBurst(
       e.x,
       e.y,
-      e.kind === 'boss' ? PALETTE.crimson : e.kind === 'miniboss' ? PALETTE.violet : PALETTE.amber,
-      e.kind === 'boss' ? 36 : isBig ? 18 : 10,
-      e.kind === 'boss' ? 340 : 210,
+      isFinalBoss ? PALETTE.violet : e.kind === 'boss' ? PALETTE.crimson : e.kind === 'miniboss' ? PALETTE.violet : PALETTE.amber,
+      isFinalBoss || e.kind === 'boss' ? 40 : isBig ? 18 : 10,
+      isFinalBoss || e.kind === 'boss' ? 350 : 210,
     );
     this.spawnShockwave(
       e.x,
       e.y,
-      e.kind === 'boss' ? PALETTE.crimson : PALETTE.amber,
+      isFinalBoss ? PALETTE.violet : e.kind === 'boss' ? PALETTE.crimson : PALETTE.amber,
       10,
-      e.radius * (e.kind === 'boss' ? 5.2 : 2.6),
-      e.kind === 'boss' ? 0.7 : 0.3,
+      e.radius * (isFinalBoss || e.kind === 'boss' ? 6.0 : 2.6),
+      isFinalBoss || e.kind === 'boss' ? 0.72 : 0.3,
     );
 
-    if (e.kind === 'boss') {
-      this.hitStopTimer = 0.085;
-      this.slowMoTimer = 0.65;
-      this.cameras.main.shake(420, 0.015);
+    if (isFinalBoss) {
+      this.hitStopTimer = 0.095;
+      this.slowMoTimer = 0.72;
+      this.cameras.main.shake(460, 0.016);
       this.runState.wave10Cleared = true;
       this.runState.wave10TimeSec = this.runState.runTimeSec;
       crazyGames.happytime();
+    } else if (e.kind === 'boss') {
+      this.hitStopTimer = 0.07;
+      this.slowMoTimer = 0.45;
+      this.cameras.main.shake(340, 0.013);
     } else if (e.kind === 'miniboss') {
       this.hitStopTimer = 0.05;
       this.cameras.main.shake(200, 0.008);
     }
 
     // Spawn Core Shards
-    const shardCount = e.kind === 'boss' ? 14 : e.kind === 'miniboss' ? 7 : Math.max(1, Math.min(3, Math.floor(e.shardValue / 2)));
+    const shardCount = isFinalBoss ? 18 : e.kind === 'boss' ? 14 : e.kind === 'miniboss' ? 7 : Math.max(1, Math.min(3, Math.floor(e.shardValue / 2)));
     const totalVal = Math.max(1, Math.round(e.shardValue * stats.shardMult));
     const per = Math.max(1, Math.round(totalVal / shardCount));
     for (let s = 0; s < shardCount; s++) {
@@ -1765,7 +1956,10 @@ export class VaultScene extends Phaser.Scene {
     const profile = this.persistence.getProfile();
     const stats = this.runState.computeStats(profile);
     const weapon = this.runState.getWeapon();
-    const boss = this.enemies.find((e) => e.kind === 'boss') ?? this.enemies.find((e) => e.kind === 'miniboss');
+    const boss =
+      this.enemies.find((e) => e.kind === 'mirror') ??
+      this.enemies.find((e) => e.kind === 'boss') ??
+      this.enemies.find((e) => e.kind === 'miniboss');
     const dashCharge =
       stats.dashCooldown > 0 ? Math.max(0, Math.min(1, 1 - this.dashCooldownTimer / stats.dashCooldown)) : 1;
     const damagePerPellet = Math.round(weapon.damage * stats.damageMult);
@@ -1789,7 +1983,7 @@ export class VaultScene extends Phaser.Scene {
       bossName: boss?.name ?? null,
       bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
       bossMaxHp: boss ? boss.maxHp : 0,
-      bossIsFinal: boss?.kind === 'boss',
+      bossIsFinal: boss?.kind === 'mirror' || boss?.kind === 'boss',
       shardsRun: this.runState.shardsRun,
       shardsBanked: profile.coreShards,
       combo: this.combo,

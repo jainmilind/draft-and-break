@@ -305,6 +305,57 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     scene.textures.addCanvas('player_unit', canvas);
   }
 
+  // 4b. Mirror Self boss (inverted crimson-violet duplicate of the player operator)
+  {
+    const s = 64;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+
+    // Subtle crimson-violet aura rim
+    const glow = ctx.createRadialGradient(c, c, 8, c, c, 30);
+    glow.addColorStop(0, 'rgba(181, 76, 255, 0.35)');
+    glow.addColorStop(0.6, 'rgba(255, 42, 85, 0.25)');
+    glow.addColorStop(1, 'rgba(255, 42, 85, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, s, s);
+
+    // Gun barrel pointing right (+X)
+    ctx.fillStyle = '#2c2238';
+    ctx.fillRect(c + 4, c - 4.5, 25, 9);
+    ctx.fillStyle = '#ff2a55';
+    ctx.fillRect(c + 22, c - 2.5, 8, 5);
+
+    // Shoulders
+    ctx.fillStyle = '#23192d';
+    ctx.strokeStyle = '#ff2a55';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(c - 15, c - 18, 26, 36, 9);
+    ctx.fill();
+    ctx.stroke();
+
+    // Armored chassis plate
+    ctx.fillStyle = '#181120';
+    ctx.strokeStyle = '#b54cff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(c - 2, c, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing crimson-violet visor facing +X
+    ctx.fillStyle = '#ff2a55';
+    ctx.beginPath();
+    ctx.roundRect(c + 1, c - 8, 8, 16, 4);
+    ctx.fill();
+
+    // Crisp rim highlight
+    ctx.fillStyle = '#ffe5ee';
+    ctx.fillRect(c + 4, c - 5, 2.5, 10);
+
+    scene.textures.addCanvas('clone_unit', canvas);
+  }
+
   // 5. Enemy: Striker (fast crimson diamond drone)
   {
     const s = 52;
