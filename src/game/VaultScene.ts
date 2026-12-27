@@ -19,7 +19,69 @@ import {
   UpgradeKey,
 } from './types';
 
-type EnemyKind = 'striker' | 'rifleman' | 'bruiser' | 'splicer' | 'miniboss' | 'boss' | 'mirror';
+type EnemyKind =
+  | 'striker'
+  | 'rifleman'
+  | 'bruiser'
+  | 'splicer'
+  | 'shieldbearer'
+  | 'splitter'
+  | 'kamikaze'
+  | 'medic'
+  | 'loot_drone'
+  | 'miniboss'
+  | 'boss'
+  | 'mirror';
+
+interface ArenaProp {
+  kind: 'fuel' | 'emp';
+  sprite: Phaser.GameObjects.Image;
+  x: number;
+  y: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
+}
+
+interface PulseMine {
+  arc: Phaser.GameObjects.Arc;
+  core: Phaser.GameObjects.Arc;
+  x: number;
+  y: number;
+  timer: number;
+  radius: number;
+  damage: number;
+}
+
+interface GravityWell {
+  outer: Phaser.GameObjects.Arc;
+  inner: Phaser.GameObjects.Arc;
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  radius: number;
+  dps: number;
+  tickTimer: number;
+}
+
+interface LightningBolt {
+  points: Array<{ x: number; y: number }>;
+  color: number;
+  life: number;
+  maxLife: number;
+}
+
+interface OverchargeZone {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  progress: number; // 0..1
+  neededSec: number;
+  gfx: Phaser.GameObjects.Graphics;
+}
 
 interface MirrorBuild {
   weaponName: string;
@@ -61,6 +123,11 @@ interface EnemyEntity {
   hitFlash: number;
   phase: number;
   spinAngle: number;
+  stunTimer?: number;
+  facingAngle?: number;
+  isMini?: boolean;
+  fuseTimer?: number;
+  healTarget?: EnemyEntity | null;
   mirror?: MirrorBuild;
   dashTimer?: number;
   dashCdTimer?: number;
@@ -73,6 +140,7 @@ interface EnemyEntity {
 interface BulletEntity {
   sprite: Phaser.GameObjects.Image;
   fromPlayer: boolean;
+  isMini?: boolean;
   x: number;
   y: number;
   vx: number;
@@ -80,8 +148,11 @@ interface BulletEntity {
   radius: number;
   damage: number;
   pierce: number;
+  bounces: number;
+  splashRadius: number;
   knockback: number;
   life: number;
+  grazed?: boolean;
   hitSet: Set<EnemyEntity>;
 }
 
@@ -160,6 +231,29 @@ export class VaultScene extends Phaser.Scene {
   private fireCooldown = 0;
   private killHasteTimer = 0;
   private ghostTimer = 0;
+  private ultCharge = 0; // 0..1
+  private ultTimer = 0;
+  private grazeCount = 0;
+  private shotCounter = 0;
+  private stormBladeTimer = 0;
+
+  // Dynamic game-breaker & alive-arena objects
+  private fxGfx!: Phaser.GameObjects.Graphics;
+  private beamGfx!: Phaser.GameObjects.Graphics;
+  private props: ArenaProp[] = [];
+  private mines: PulseMine[] = [];
+  private wells: GravityWell[] = [];
+  private bolts: LightningBolt[] = [];
+  private orbitalSprites: Phaser.GameObjects.Image[] = [];
+  private orbitalAngle = 0;
+  private orbitalHitCd = new Map<EnemyEntity, number>();
+  private overchargeZone: OverchargeZone | null = null;
+  private hazardAngle = 0;
+  private hazardPhaseTimer = 0;
+  private hazardActive = false;
+  private eventSpawnTimer = 0;
+  private lootDroneSpawnedThisWave = false;
+  private zoneSpawnedThisWave = false;
 
   // Combat & Wave state
   private enemies: EnemyEntity[] = [];
@@ -202,6 +296,8 @@ export class VaultScene extends Phaser.Scene {
     right: Phaser.Input.Keyboard.Key;
     space: Phaser.Input.Keyboard.Key;
     shift: Phaser.Input.Keyboard.Key;
+    q: Phaser.Input.Keyboard.Key;
+    e: Phaser.Input.Keyboard.Key;
     r: Phaser.Input.Keyboard.Key;
     p: Phaser.Input.Keyboard.Key;
     esc: Phaser.Input.Keyboard.Key;
@@ -268,6 +364,8 @@ export class VaultScene extends Phaser.Scene {
       .setBlendMode(Phaser.BlendModes.ADD)
       .setDepth(8);
     this.playerSprite = this.add.image(this.px, this.py, 'player_unit').setDepth(10);
+    this.fxGfx = this.add.graphics().setDepth(24);
+    this.beamGfx = this.add.graphics().setDepth(3);
     this.reticleGfx = this.add.graphics().setDepth(28);
     this.refreshPlayerAura();
 
@@ -329,6 +427,8 @@ export class VaultScene extends Phaser.Scene {
         right: kb.addKey(Phaser.Input.Keyboard.KeyCodes.RIGHT),
         space: kb.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE),
         shift: kb.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT),
+        q: kb.addKey(Phaser.Input.Keyboard.KeyCodes.Q),
+        e: kb.addKey(Phaser.Input.Keyboard.KeyCodes.E),
         r: kb.addKey(Phaser.Input.Keyboard.KeyCodes.R),
         p: kb.addKey(Phaser.Input.Keyboard.KeyCodes.P),
         esc: kb.addKey(Phaser.Input.Keyboard.KeyCodes.ESC),
@@ -353,6 +453,12 @@ export class VaultScene extends Phaser.Scene {
       });
       kb.on('keydown-R', () => {
         if (this.phase === 'draft') this.rerollDraft();
+      });
+      kb.on('keydown-Q', () => {
+        if (this.phase === 'combat') this.tryActivateOverclock();
+      });
+      kb.on('keydown-E', () => {
+        if (this.phase === 'combat') this.tryActivateOverclock();
       });
       kb.on('keydown-P', () => this.togglePause());
       kb.on('keydown-ESC', () => {
@@ -443,6 +549,13 @@ export class VaultScene extends Phaser.Scene {
     this.hellstormSpawnTimer = 0;
     this.hellstormAngle = 0;
     this.hellstormShardAccum = 0;
+    this.ultCharge = 0;
+    this.ultTimer = 0;
+    this.grazeCount = 0;
+    this.shotCounter = 0;
+    this.stormBladeTimer = 0;
+    this.hazardPhaseTimer = 0;
+    this.hazardActive = false;
     this.arena.hideDraftBeacons();
     this.refreshPlayerAura();
     this.applyHeatPhaseForWave(clampedWave);
@@ -594,6 +707,74 @@ export class VaultScene extends Phaser.Scene {
     }
   }
 
+  triggerMobileUlt(): void {
+    if (this.phase === 'combat') {
+      vaultAudio.unlock();
+      this.tryActivateOverclock();
+    }
+  }
+
+  tryActivateOverclock(): void {
+    if (this.phase !== 'combat' || this.ultCharge < 1 || this.ultTimer > 0) return;
+    this.ultCharge = 0;
+    this.ultTimer = 4.6;
+    this.dashCooldownTimer = 0;
+    this.invulnTimer = Math.max(this.invulnTimer, 0.75);
+    this.hitStopTimer = 0.065;
+    this.clearEnemyBullets();
+    vaultAudio.playOverclock();
+    this.cameras.main.shake(260, 0.011);
+    this.spawnShockwave(this.px, this.py, PALETTE.violet, 20, 420, 0.58);
+    this.spawnShockwave(this.px, this.py, PALETTE.cyan, 14, 240, 0.36);
+    this.spawnBurst(this.px, this.py, PALETTE.violet, 26, 260);
+    // Push & stun nearby enemies
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      const dx = e.x - this.px;
+      const dy = e.y - this.py;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 290) {
+        e.vx += (dx / d) * 340;
+        e.vy += (dy / d) * 340;
+        e.stunTimer = Math.max(e.stunTimer ?? 0, 1.1);
+      }
+    }
+    this.showToast('OVERCLOCK ENGAGED!', '#B54CFF', 1.8);
+    this.emitHud();
+  }
+
+  skipDraftForShards(): void {
+    if (this.phase !== 'draft') return;
+    vaultAudio.playShardPickup(6);
+    const gain = 25 + this.runState.wave * 3;
+    this.runState.shardsRun += gain;
+    this.arena.hideDraftBeacons();
+    this.draftChoices = [];
+    this.showToast(`SKIPPED · +${gain} ◆`, '#FFB020', 1.6);
+    this.beginCombatWave(this.runState.wave + 1);
+  }
+
+  takeBloodDeal(): void {
+    if (this.phase !== 'draft' || this.runState.bloodDealUsedThisDraft || this.hp <= 36) return;
+    this.runState.bloodDealUsedThisDraft = true;
+    this.hp = Math.max(10, this.hp - 30);
+    vaultAudio.playCardPick('cursed');
+    this.cameras.main.shake(180, 0.009);
+    this.spawnShockwave(this.px, this.py, PALETTE.crimson, 20, 260, 0.42);
+    // Upgrade draft choices into guaranteed Mythic + Cursed chaos!
+    const profile = this.persistence.getProfile();
+    this.draftChoices = rollDraftChoices({
+      wave: this.runState.wave + 3,
+      mythicTuningLevel: profile.upgrades.mythicTuning + 4,
+      guaranteeMythic: true,
+      existingStacks: this.runState.stacks,
+      count: 3,
+    });
+    this.arena.showDraftBeacons(this.draftChoices);
+    this.showToast('BLOOD DEAL · -30 HP → MYTHIC ODDS', '#FF2A55', 2.0);
+    this.emitHud();
+  }
+
   setMobileInput(partial: Partial<MobileInputState>): void {
     Object.assign(this.mobileInput, partial);
   }
@@ -619,14 +800,20 @@ export class VaultScene extends Phaser.Scene {
     this.cameras.main.shake(140, 0.006);
     this.arena.hideDraftBeacons();
 
-    const toastMsg = res.weaponChanged
-      ? `${card.title} • ${res.newWeapon.name}`
-      : `${card.title} LOCKED`;
-    if (res.weaponChanged && res.newWeapon.name !== prevWeaponName) {
+    const toastMsg = res.newSynergy
+      ? `⚡ SYNERGY: ${res.newSynergy.title}!`
+      : res.weaponChanged
+        ? `${card.title} • ${res.newWeapon.name}`
+        : `${card.title} LOCKED`;
+    if (res.newSynergy) {
+      vaultAudio.playCardPick('mythic');
+      this.spawnShockwave(this.px, this.py, PALETTE.violet, 20, 440, 0.65);
+    } else if (res.weaponChanged && res.newWeapon.name !== prevWeaponName) {
       this.spawnBurst(this.px, this.py, res.newWeapon.colorNum, 16, 200);
     }
-    this.showToast(toastMsg, RARITY_COLORS[card.rarity].hex, 1.9);
+    this.showToast(toastMsg, res.newSynergy ? res.newSynergy.colorHex : RARITY_COLORS[card.rarity].hex, res.newSynergy ? 2.6 : 1.9);
 
+    this.syncOrbitalSprites();
     this.draftChoices = [];
     this.beginCombatWave(this.runState.wave + 1);
   }
@@ -700,6 +887,13 @@ export class VaultScene extends Phaser.Scene {
     this.spawnQueue = this.buildWaveQueue(waveNum, stats.enemyCountMult);
     this.waveTotalEnemies = this.spawnQueue.length;
     this.waveKilledEnemies = 0;
+    this.spawnWaveProps(waveNum);
+    this.syncOrbitalSprites();
+    this.eventSpawnTimer = waveNum >= 2 ? 4.5 + Math.random() * 2.5 : 999;
+    this.lootDroneSpawnedThisWave = false;
+    this.zoneSpawnedThisWave = false;
+    this.hazardPhaseTimer = 2.6;
+    this.hazardActive = false;
 
     if (waveNum === 10 || waveNum === 9 || waveNum >= 11 || waveNum % 3 === 0) {
       vaultAudio.playBossSpawn();
@@ -733,9 +927,13 @@ export class VaultScene extends Phaser.Scene {
     for (let i = 0; i < baseCount; i++) {
       let kind: EnemyKind = 'striker';
       const r = Math.random();
-      if (wave >= 5 && r < 0.24) kind = 'splicer';
-      else if (wave >= 3 && r < 0.48) kind = 'bruiser';
-      else if (wave >= 2 && r < 0.78) kind = 'rifleman';
+      if (wave >= 5 && r < 0.1) kind = 'medic';
+      else if (wave >= 4 && r < 0.22) kind = 'shieldbearer';
+      else if (wave >= 3 && r < 0.34) kind = 'kamikaze';
+      else if (wave >= 2 && r < 0.45) kind = 'splitter';
+      else if (wave >= 5 && r < 0.6) kind = 'splicer';
+      else if (wave >= 3 && r < 0.74) kind = 'bruiser';
+      else if (wave >= 2 && r < 0.89) kind = 'rifleman';
       else kind = 'striker';
 
       queue.push({ kind, gateIndex: gatePick(i), delay: t });
@@ -860,6 +1058,46 @@ export class VaultScene extends Phaser.Scene {
       speed = 205 + Math.min(95, wave * 6.5);
       damage = Math.round(15 * scaleDmg);
       shardValue = 4;
+    } else if (kind === 'shieldbearer') {
+      tex = 'enemy_shieldbearer';
+      radius = 23;
+      maxHp = Math.round(135 * scaleHp);
+      speed = 86 + Math.min(44, wave * 3);
+      damage = Math.round(17 * scaleDmg);
+      shardValue = 6;
+      barW = 46;
+    } else if (kind === 'splitter') {
+      tex = 'enemy_splitter';
+      radius = 19;
+      maxHp = Math.round(78 * scaleHp);
+      speed = 118 + Math.min(60, wave * 4);
+      damage = Math.round(14 * scaleDmg);
+      shardValue = 5;
+      barW = 38;
+    } else if (kind === 'kamikaze') {
+      tex = 'enemy_kamikaze';
+      radius = 16;
+      maxHp = Math.round(42 * scaleHp);
+      speed = 225 + Math.min(85, wave * 5);
+      damage = Math.round(28 * scaleDmg);
+      shardValue = 4;
+    } else if (kind === 'medic') {
+      tex = 'enemy_medic';
+      radius = 18;
+      maxHp = Math.round(72 * scaleHp);
+      speed = 108 + Math.min(42, wave * 3);
+      damage = Math.round(10 * scaleDmg);
+      shardValue = 6;
+      barW = 36;
+    } else if (kind === 'loot_drone') {
+      tex = 'loot_drone';
+      radius = 20;
+      maxHp = Math.round(95 * Math.pow(1.18, wave - 1));
+      speed = 240;
+      damage = 0;
+      shardValue = 50;
+      barW = 48;
+      this.showToast('GOLD DRONE! SHOOT FOR +50◆ & REROLL', '#FFB020', 2.4);
     } else if (kind === 'miniboss') {
       tex = 'enemy_bruiser';
       radius = 34;
@@ -910,7 +1148,12 @@ export class VaultScene extends Phaser.Scene {
       .setVisible(kind !== 'boss' && kind !== 'mirror');
 
     const telegraph =
-      kind === 'rifleman' || kind === 'miniboss' || kind === 'boss' || kind === 'mirror'
+      kind === 'rifleman' ||
+      kind === 'miniboss' ||
+      kind === 'boss' ||
+      kind === 'mirror' ||
+      kind === 'medic' ||
+      kind === 'kamikaze'
         ? this.add.graphics().setDepth(4)
         : undefined;
 
@@ -946,6 +1189,10 @@ export class VaultScene extends Phaser.Scene {
       hitFlash: 0,
       phase: 1,
       spinAngle: 0,
+      stunTimer: 0,
+      facingAngle: Math.atan2(this.py - sy, this.px - sx),
+      fuseTimer: kind === 'kamikaze' ? 4.8 : undefined,
+      healTarget: null,
       mirror: mirrorBuild,
       dashTimer: 0,
       dashCdTimer: mirrorBuild ? mirrorBuild.dashCooldown * 0.8 : 0,
@@ -957,6 +1204,7 @@ export class VaultScene extends Phaser.Scene {
   }
 
   private openDraft(): void {
+    this.runState.bloodDealUsedThisDraft = false;
     this.phase = 'draft';
     this.rollAndShowDraft();
   }
@@ -1066,15 +1314,24 @@ export class VaultScene extends Phaser.Scene {
 
     if (this.phase === 'combat') {
       this.runState.runTimeSec += dt;
+      if (this.ultTimer > 0) this.ultTimer = Math.max(0, this.ultTimer - dt);
+      if (this.stormBladeTimer > 0) this.stormBladeTimer = Math.max(0, this.stormBladeTimer - dt);
       this.updateSpawning(dt);
       if (this.hellstormActive) {
         this.updateHellstorm(dt);
       }
       this.updatePlayerMovement(dt, true);
       this.updatePlayerFiring(dt);
+      this.updateOrbitals(dt);
+      this.updateMines(dt);
+      this.updateWells(dt);
+      this.updateProps(dt);
+      this.updateHazardBeams(dt);
+      this.updateMidWaveEvents(dt);
       this.updateEnemies(dt);
       this.updateBullets(dt);
       this.updateShards(dt);
+      this.updateLightningFx(dt);
       if (!this.hellstormActive) {
         this.checkWaveClear();
       }
@@ -1084,7 +1341,10 @@ export class VaultScene extends Phaser.Scene {
         if (this.comboTimer <= 0) this.combo = 0;
       }
     } else if (this.phase === 'wave_clear') {
+      this.beamGfx.clear();
+      this.fxGfx.clear();
       this.updatePlayerMovement(dt, false);
+      this.updateOrbitals(dt);
       this.updateShards(rawDt * 1.4, true);
       this.waveClearDelay -= rawDt;
       if (this.waveClearDelay <= 0) {
@@ -1209,7 +1469,7 @@ export class VaultScene extends Phaser.Scene {
       iy /= ilen;
     }
 
-    const hasteMult = this.killHasteTimer > 0 ? 1 + stats.killHasteStrength : 1;
+    const hasteMult = (this.killHasteTimer > 0 ? 1 + stats.killHasteStrength : 1) * (this.ultTimer > 0 ? 1.35 : 1);
     const speed = stats.moveSpeed * hasteMult;
 
     if (this.dashTimer > 0) {
@@ -1377,6 +1637,16 @@ export class VaultScene extends Phaser.Scene {
       this.shield = Math.min(this.maxShield, this.shield + stats.dashShieldGain);
       this.spawnBurst(this.px, this.py, PALETTE.amber, 7, 130);
     }
+
+    // DASH NOVA: drop a glowing pulse mine at dash start!
+    if (stats.dashNovaLevel > 0) {
+      this.spawnPulseMine(this.px, this.py, stats.dashNovaLevel);
+    }
+    // STORM BLADES synergy: dashing supercharges orbital saws!
+    if (this.runState.hasSynergy('storm_blades')) {
+      this.stormBladeTimer = 2.8;
+      this.spawnShockwave(this.px, this.py, PALETTE.violet, 14, 96, 0.28);
+    }
   }
 
   private updatePlayerFiring(dt: number): void {
@@ -1390,7 +1660,18 @@ export class VaultScene extends Phaser.Scene {
 
     const stats = this.runState.computeStats(profile);
     const w = this.runState.getWeapon();
-    this.fireCooldown = 1 / (w.fireRate * stats.fireRateMult);
+    const ultRofMult = this.ultTimer > 0 ? 2.1 : 1;
+    this.fireCooldown = 1 / (w.fireRate * stats.fireRateMult * ultRofMult);
+    this.shotCounter += 1;
+
+    // SINGULARITY: every 6th shot drops a gravity well at the locked target / aim direction!
+    if (stats.singularityLevel > 0 && this.shotCounter % 6 === 0) {
+      const dist = this.lockedTarget ? Math.min(340, Math.hypot(this.lockedTarget.x - this.px, this.lockedTarget.y - this.py)) : 220;
+      const wx = this.px + Math.cos(this.playerAngle) * dist;
+      const wy = this.py + Math.sin(this.playerAngle) * dist;
+      const clamped = this.resolveArenaCollision(wx, wy, 20);
+      this.spawnGravityWell(clamped.x, clamped.y, stats.singularityLevel, w.damage * stats.damageMult);
+    }
 
     const cosA = Math.cos(this.playerAngle);
     const sinA = Math.sin(this.playerAngle);
@@ -1399,6 +1680,8 @@ export class VaultScene extends Phaser.Scene {
     const perpX = -sinA;
     const perpY = cosA;
     const count = w.pellets;
+    const totalBounces = (w.bounces ?? 0) + stats.bonusBounces;
+    const splashR = w.splashRadius ?? 0;
 
     for (let i = 0; i < count; i++) {
       let sx = muzzleX;
@@ -1420,13 +1703,14 @@ export class VaultScene extends Phaser.Scene {
         .image(sx, sy, 'bullet_pill')
         .setRotation(a)
         .setScale(0.75 * stats.bulletScale, 0.62 * stats.bulletScale)
-        .setTint(w.colorNum)
+        .setTint(this.ultTimer > 0 ? PALETTE.violet : w.colorNum)
         .setBlendMode(Phaser.BlendModes.ADD)
         .setDepth(11);
 
       this.bullets.push({
         sprite,
         fromPlayer: true,
+        isMini: false,
         x: sx,
         y: sy,
         vx: Math.cos(a) * w.projectileSpeed,
@@ -1434,8 +1718,10 @@ export class VaultScene extends Phaser.Scene {
         radius: w.bulletRadius * stats.bulletScale,
         damage: w.damage * stats.damageMult,
         pierce: w.pierce,
+        bounces: totalBounces,
+        splashRadius: splashR,
         knockback: w.knockback,
-        life: 1.25,
+        life: totalBounces > 0 ? 2.2 : 1.25,
         hitSet: new Set(),
       });
     }
@@ -1473,10 +1759,106 @@ export class VaultScene extends Phaser.Scene {
 
       e.telegraph?.clear();
 
+      // EMP / Dash Nova / Overclock stun pauses enemy action cleanly
+      if ((e.stunTimer ?? 0) > 0) {
+        e.stunTimer = (e.stunTimer ?? 0) - dt;
+        e.vx *= Math.max(0, 1 - dt * 8);
+        e.vy *= Math.max(0, 1 - dt * 8);
+        e.telegraph?.lineStyle(2, PALETTE.cyan, 0.85);
+        e.telegraph?.strokeCircle(e.x, e.y, e.radius + 5);
+        e.x += e.vx * dt;
+        e.y += e.vy * dt;
+        const cs = this.resolveArenaCollision(e.x, e.y, e.radius);
+        e.x = cs.x;
+        e.y = cs.y;
+        e.sprite.setPosition(e.x, e.y);
+        continue;
+      }
+
       if (e.kind === 'striker') {
         e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 6);
         e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 6);
         e.sprite.setRotation(angleToPlayer);
+      } else if (e.kind === 'shieldbearer') {
+        // Slowly rotates toward player so you can flank behind its cyan energy arc!
+        const curFace = e.facingAngle ?? angleToPlayer;
+        e.facingAngle = Phaser.Math.Angle.RotateTo(curFace, angleToPlayer, dt * 1.45);
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 3.5);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 3.5);
+        e.sprite.setRotation(e.facingAngle);
+      } else if (e.kind === 'splitter') {
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 5);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 5);
+        e.spinAngle += dt * 1.8;
+        e.sprite.setRotation(e.spinAngle);
+      } else if (e.kind === 'kamikaze') {
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 6.5);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 6.5);
+        e.spinAngle += dt * 5.2;
+        e.sprite.setRotation(e.spinAngle);
+        e.fuseTimer = (e.fuseTimer ?? 4.8) - dt;
+        const pulse = 0.5 + 0.5 * Math.sin(e.spinAngle * 3.5);
+        e.telegraph?.lineStyle(2, PALETTE.amber, 0.35 + pulse * 0.45);
+        e.telegraph?.strokeCircle(e.x, e.y, 44 + pulse * 14);
+        if (dist < 42 || e.fuseTimer <= 0) {
+          this.detonateExplosion(e.x, e.y, 108, Math.round(e.damage * 1.4), true, PALETTE.amber);
+          this.killEnemy(e, i, true);
+          continue;
+        }
+      } else if (e.kind === 'medic') {
+        // Finds wounded non-medic ally and tethers a green heal beam!
+        let target: EnemyEntity | null = null;
+        let lowestRatio = 0.99;
+        for (const ally of this.enemies) {
+          if (ally === e || ally.kind === 'medic' || ally.kind === 'loot_drone' || ally.kind === 'kamikaze') continue;
+          const ratio = ally.hp / ally.maxHp;
+          if (ratio < lowestRatio) {
+            lowestRatio = ratio;
+            target = ally;
+          }
+        }
+        if (target) {
+          const adx = target.x - e.x;
+          const ady = target.y - e.y;
+          const adist = Math.hypot(adx, ady) || 1;
+          const desired = 120;
+          const move = adist > desired + 20 ? 1 : adist < desired - 25 ? -0.5 : 0;
+          e.vx = Phaser.Math.Linear(e.vx, (adx / adist) * e.speed * move - dirX * 28, dt * 4);
+          e.vy = Phaser.Math.Linear(e.vy, (ady / adist) * e.speed * move - dirY * 28, dt * 4);
+          target.hp = Math.min(target.maxHp, target.hp + Math.round(target.maxHp * 0.045 * dt + 8 * dt));
+          e.telegraph?.lineStyle(3.2, 0x38f2a6, 0.72);
+          e.telegraph?.beginPath();
+          e.telegraph?.moveTo(e.x, e.y);
+          e.telegraph?.lineTo(target.x, target.y);
+          e.telegraph?.strokePath();
+        } else {
+          e.vx = Phaser.Math.Linear(e.vx, -dirX * e.speed * 0.6, dt * 3);
+          e.vy = Phaser.Math.Linear(e.vy, -dirY * e.speed * 0.6, dt * 3);
+        }
+        e.sprite.setRotation(angleToPlayer);
+      } else if (e.kind === 'loot_drone') {
+        // Races swiftly around the outer vault ring for 9 seconds before escaping!
+        e.phase += dt;
+        e.spinAngle += dt * 1.45;
+        const orbitR = 310;
+        const tx = Math.cos(e.spinAngle) * orbitR;
+        const ty = Math.sin(e.spinAngle) * orbitR;
+        e.vx = (tx - e.x) * 4.2;
+        e.vy = (ty - e.y) * 4.2;
+        e.sprite.setRotation(Math.atan2(e.vy, e.vx));
+        if (Math.random() < 0.35) {
+          this.sparkEmitter.setParticleTint(PALETTE.amber);
+          this.sparkEmitter.emitParticleAt(e.x, e.y, 1);
+        }
+        if (e.phase > 9.5) {
+          this.showToast('GOLD DRONE ESCAPED', '#9AA7C0', 1.4);
+          e.sprite.destroy();
+          e.hpBarBg.destroy();
+          e.hpBarFill.destroy();
+          e.telegraph?.destroy();
+          this.enemies.splice(i, 1);
+          continue;
+        }
       } else if (e.kind === 'rifleman') {
         const desiredDist = 235;
         const moveScale = dist > desiredDist + 25 ? 1 : dist < desiredDist - 35 ? -0.6 : 0;
@@ -1745,8 +2127,8 @@ export class VaultScene extends Phaser.Scene {
       e.hpBarFill.setPosition(e.x - (barW * (1 - Math.max(0, e.hp) / e.maxHp)) / 2, e.y - e.radius - 10);
       e.hpBarFill.width = Math.max(0.5, barW * (Math.max(0, e.hp) / e.maxHp));
 
-      // Contact damage with player
-      if (Math.hypot(this.px - e.x, this.py - e.y) < e.radius + 15) {
+      // Contact damage with player (Loot Drone is harmless!)
+      if (e.kind !== 'loot_drone' && Math.hypot(this.px - e.x, this.py - e.y) < e.radius + 15) {
         this.damagePlayer(e.damage, e.x, e.y);
       }
     }
@@ -1776,21 +2158,57 @@ export class VaultScene extends Phaser.Scene {
       radius,
       damage,
       pierce: 0,
+      bounces: 0,
+      splashRadius: 0,
       knockback: 0,
       life: 3.1,
+      grazed: false,
       hitSet: new Set(),
     });
   }
 
   private updateBullets(dt: number): void {
+    const stats = this.runState.computeStats(this.persistence.getProfile());
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
       b.life -= dt;
+      const prevX = b.x;
+      const prevY = b.y;
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.sprite.setPosition(b.x, b.y);
 
-      if (b.life <= 0 || this.isPointBlocked(b.x, b.y, b.radius * 0.4)) {
+      const blocked = this.isPointBlocked(b.x, b.y, b.radius * 0.4);
+      if (b.life <= 0 || blocked) {
+        if (blocked && b.fromPlayer && b.bounces > 0 && b.life > 0) {
+          // RICOCHET: reflect cleanly off monolith, cover, or octagon walls!
+          const hitX = this.isPointBlocked(b.x, prevY, b.radius * 0.4);
+          const hitY = this.isPointBlocked(prevX, b.y, b.radius * 0.4);
+          if (hitX && !hitY) {
+            b.vx = -b.vx;
+          } else if (hitY && !hitX) {
+            b.vy = -b.vy;
+          } else {
+            const n = this.estimateSurfaceNormal(prevX, prevY, b.x, b.y);
+            const dot = b.vx * n.x + b.vy * n.y;
+            b.vx -= 2 * dot * n.x;
+            b.vy -= 2 * dot * n.y;
+          }
+          b.x = prevX;
+          b.y = prevY;
+          b.bounces -= 1;
+          b.damage *= 1.18;
+          b.hitSet.clear();
+          b.sprite.setRotation(Math.atan2(b.vy, b.vx)).setTint(PALETTE.amber);
+          vaultAudio.playRicochet();
+          this.sparkEmitter.setParticleTint(PALETTE.amber);
+          this.sparkEmitter.emitParticleAt(b.x, b.y, 3);
+          // PINBALL PROTOCOL synergy: bounced bullets split into bonus mini-bolts!
+          if (this.runState.hasSynergy('pinball_protocol') && !b.isMini) {
+            this.spawnSplitBolts(b.x, b.y, Math.atan2(b.vy, b.vx), 2, b.damage * 0.55);
+          }
+          continue;
+        }
         this.sparkEmitter.setParticleTint(b.fromPlayer ? PALETTE.cyan : PALETTE.crimson);
         this.sparkEmitter.emitParticleAt(b.x, b.y, 2);
         b.sprite.destroy();
@@ -1799,13 +2217,73 @@ export class VaultScene extends Phaser.Scene {
       }
 
       if (b.fromPlayer) {
+        // Check interactive arena props (Fuel Cells & EMP Pylons)!
+        let hitProp = false;
+        for (let pIdx = this.props.length - 1; pIdx >= 0; pIdx--) {
+          const prop = this.props[pIdx];
+          if (Math.hypot(b.x - prop.x, b.y - prop.y) <= b.radius + prop.radius) {
+            prop.hp -= b.damage;
+            prop.hitFlash = 0.08;
+            prop.sprite.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+            hitProp = true;
+            if (prop.hp <= 0) {
+              this.triggerArenaProp(prop, pIdx);
+            } else {
+              vaultAudio.playClink();
+            }
+            break;
+          }
+        }
+        if (hitProp) {
+          b.sprite.destroy();
+          this.bullets.splice(i, 1);
+          continue;
+        }
+
         let destroyed = false;
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
-          if (b.hitSet.has(e)) continue;
+          if (!e || b.hitSet.has(e)) continue;
           if (Math.hypot(b.x - e.x, b.y - e.y) <= b.radius + e.radius) {
             b.hitSet.add(e);
+
+            // Shieldbearer frontal arc blocks direct shots (flank / ricochet / splash / zap bypass!)
+            if (e.kind === 'shieldbearer' && e.facingAngle !== undefined) {
+              const incoming = Math.atan2(b.y - e.y, b.x - e.x);
+              const diff = Math.abs(Phaser.Math.Angle.Wrap(incoming - e.facingAngle));
+              if (diff < Math.PI * 0.34) {
+                vaultAudio.playClink();
+                this.spawnBurst(b.x, b.y, PALETTE.cyan, 4, 150);
+                this.spawnTextPop(b.x, b.y - 16, 'BLOCK', '#00E5FF', 11);
+                if (b.bounces > 0) {
+                  b.vx = -b.vx;
+                  b.vy = -b.vy;
+                  b.bounces -= 1;
+                  b.sprite.setRotation(Math.atan2(b.vy, b.vx));
+                  break;
+                }
+                destroyed = true;
+                break;
+              }
+            }
+
             this.damageEnemy(e, j, b.damage, b.vx, b.vy, b.knockback);
+
+            // Splash damage (Void Plasma / Nova Overdrive)
+            if (b.splashRadius > 0) {
+              this.applySplashDamage(b.x, b.y, b.splashRadius, b.damage * 0.45, e);
+            }
+
+            // CHAIN ARC lightning jumps!
+            if (stats.chainArcCount > 0 && !b.isMini) {
+              this.triggerChainArc(e, b.damage * 0.48, stats.chainArcCount);
+            }
+
+            // SPLIT SHOT mini-bolts on hit!
+            if (stats.splitCount > 0 && !b.isMini) {
+              this.spawnSplitBolts(b.x, b.y, Math.atan2(b.vy, b.vx), stats.splitCount, b.damage * 0.42);
+            }
+
             if (b.pierce > 0) {
               b.pierce -= 1;
             } else {
@@ -1819,10 +2297,25 @@ export class VaultScene extends Phaser.Scene {
           this.bullets.splice(i, 1);
         }
       } else {
-        if (Math.hypot(b.x - this.px, b.y - this.py) <= b.radius + 14) {
+        const dPlayer = Math.hypot(b.x - this.px, b.y - this.py);
+        // PERFECT DASH: dashing cleanly through an enemy bullet cancels it + slow-mo + counter-burst!
+        if (this.dashTimer > 0 && dPlayer <= b.radius + 22) {
+          this.onPerfectDash(b.x, b.y);
+          b.sprite.destroy();
+          this.bullets.splice(i, 1);
+          continue;
+        }
+        // Normal hit
+        if (dPlayer <= b.radius + 14) {
           this.damagePlayer(b.damage, b.x, b.y);
           b.sprite.destroy();
           this.bullets.splice(i, 1);
+          continue;
+        }
+        // GRAZE: close skim sparks cyan, charges Ult & shaves dash cooldown!
+        if (!b.grazed && dPlayer <= b.radius + 38) {
+          b.grazed = true;
+          this.onBulletGraze(b.x, b.y);
         }
       }
     }
@@ -1878,37 +2371,69 @@ export class VaultScene extends Phaser.Scene {
     });
   }
 
-  private killEnemy(e: EnemyEntity, index: number): void {
+  private killEnemy(e: EnemyEntity, _index: number, silentSelfDestruct = false): void {
     const stats = this.runState.computeStats(this.persistence.getProfile());
-    this.runState.kills += 1;
-    this.waveKilledEnemies += 1;
-    this.combo += 1;
-    this.comboTimer = 3.2;
+    const realIndex = this.enemies.indexOf(e);
+    if (realIndex === -1) return;
+    const ex = e.x;
+    const ey = e.y;
+    const ekind = e.kind;
+    const eradius = e.radius;
+    const eshard = e.shardValue;
+    const eisMini = e.isMini;
 
-    if (stats.shieldOnKill > 0) {
-      this.shield = Math.min(this.maxShield, this.shield + stats.shieldOnKill);
-    }
-    if (stats.killHasteStrength > 0) {
-      this.killHasteTimer = 1.6;
+    // Destroy visuals & remove FIRST so chain explosions/splits never double-kill!
+    e.sprite.destroy();
+    e.hpBarBg.destroy();
+    e.hpBarFill.destroy();
+    e.telegraph?.destroy();
+    this.enemies.splice(realIndex, 1);
+
+    if (!silentSelfDestruct) {
+      this.runState.kills += 1;
+      this.waveKilledEnemies += 1;
+      this.combo += 1;
+      this.comboTimer = 3.2;
+
+      const isBossLike = ekind === 'mirror' || ekind === 'boss' || ekind === 'miniboss';
+      this.addUltCharge(isBossLike ? 0.25 : 0.085);
+
+      if (stats.shieldOnKill > 0) {
+        this.shield = Math.min(this.maxShield, this.shield + stats.shieldOnKill);
+      }
+      if (stats.killHasteStrength > 0) {
+        this.killHasteTimer = 1.6;
+      }
     }
 
-    const isFinalBoss = e.kind === 'mirror';
-    const isBig = isFinalBoss || e.kind === 'boss' || e.kind === 'miniboss' || e.kind === 'bruiser';
+    // Loot Drone bonus drop!
+    if (ekind === 'loot_drone') {
+      this.runState.rerolls += 1;
+      this.runState.shardsRun += 50;
+      vaultAudio.playCardPick('mythic');
+      this.spawnShockwave(ex, ey, PALETTE.amber, 16, 175, 0.45);
+      this.spawnTextPop(ex, ey - 18, '+50 ◆ · +1 REROLL', '#FFB020', 14);
+      this.showToast('GOLD DRONE CRACKED! +50 ◆ & REROLL', '#FFB020', 2.2);
+      return;
+    }
+
+    const isFinalBoss = ekind === 'mirror';
+    const isBig = isFinalBoss || ekind === 'boss' || ekind === 'miniboss' || ekind === 'bruiser' || ekind === 'shieldbearer';
     vaultAudio.playHit(true);
     this.spawnBurst(
-      e.x,
-      e.y,
-      isFinalBoss ? PALETTE.violet : e.kind === 'boss' ? PALETTE.crimson : e.kind === 'miniboss' ? PALETTE.violet : PALETTE.amber,
-      isFinalBoss || e.kind === 'boss' ? 40 : isBig ? 18 : 10,
-      isFinalBoss || e.kind === 'boss' ? 350 : 210,
+      ex,
+      ey,
+      isFinalBoss ? PALETTE.violet : ekind === 'boss' ? PALETTE.crimson : ekind === 'miniboss' ? PALETTE.violet : PALETTE.amber,
+      isFinalBoss || ekind === 'boss' ? 40 : isBig ? 18 : 10,
+      isFinalBoss || ekind === 'boss' ? 350 : 210,
     );
     this.spawnShockwave(
-      e.x,
-      e.y,
-      isFinalBoss ? PALETTE.violet : e.kind === 'boss' ? PALETTE.crimson : PALETTE.amber,
+      ex,
+      ey,
+      isFinalBoss ? PALETTE.violet : ekind === 'boss' ? PALETTE.crimson : PALETTE.amber,
       10,
-      e.radius * (isFinalBoss || e.kind === 'boss' ? 6.0 : 2.6),
-      isFinalBoss || e.kind === 'boss' ? 0.72 : 0.3,
+      eradius * (isFinalBoss || ekind === 'boss' ? 6.0 : 2.6),
+      isFinalBoss || ekind === 'boss' ? 0.72 : 0.3,
     );
 
     if (isFinalBoss) {
@@ -1918,27 +2443,27 @@ export class VaultScene extends Phaser.Scene {
       this.runState.wave10Cleared = true;
       this.runState.wave10TimeSec = this.runState.runTimeSec;
       crazyGames.happytime();
-    } else if (e.kind === 'boss') {
+    } else if (ekind === 'boss') {
       this.hitStopTimer = 0.07;
       this.slowMoTimer = 0.45;
       this.cameras.main.shake(340, 0.013);
-    } else if (e.kind === 'miniboss') {
+    } else if (ekind === 'miniboss') {
       this.hitStopTimer = 0.05;
       this.cameras.main.shake(200, 0.008);
     }
 
     // Spawn Core Shards
-    const shardCount = isFinalBoss ? 18 : e.kind === 'boss' ? 14 : e.kind === 'miniboss' ? 7 : Math.max(1, Math.min(3, Math.floor(e.shardValue / 2)));
-    const totalVal = Math.max(1, Math.round(e.shardValue * stats.shardMult));
+    const shardCount = isFinalBoss ? 18 : ekind === 'boss' ? 14 : ekind === 'miniboss' ? 7 : Math.max(1, Math.min(3, Math.floor(eshard / 2)));
+    const totalVal = Math.max(1, Math.round(eshard * stats.shardMult));
     const per = Math.max(1, Math.round(totalVal / shardCount));
     for (let s = 0; s < shardCount; s++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 70 + Math.random() * 140;
-      const sprite = this.add.image(e.x, e.y, 'shard_crystal').setScale(0.75).setDepth(9);
+      const sprite = this.add.image(ex, ey, 'shard_crystal').setScale(0.75).setDepth(9);
       this.shards.push({
         sprite,
-        x: e.x,
-        y: e.y,
+        x: ex,
+        y: ey,
         vx: Math.cos(a) * spd,
         vy: Math.sin(a) * spd,
         value: per,
@@ -1947,11 +2472,30 @@ export class VaultScene extends Phaser.Scene {
       });
     }
 
-    e.sprite.destroy();
-    e.hpBarBg.destroy();
-    e.hpBarFill.destroy();
-    e.telegraph?.destroy();
-    this.enemies.splice(index, 1);
+    // KAMIKAZE detonates on death, damaging nearby enemies too!
+    if (!silentSelfDestruct && ekind === 'kamikaze') {
+      this.detonateExplosion(ex, ey, 112, Math.round(44 * (1 + this.runState.wave * 0.14)), true, PALETTE.amber);
+    }
+
+    // SPLITTER spawns 3 fast mini-strikers on death!
+    if (ekind === 'splitter' && !eisMini) {
+      for (let m = 0; m < 3; m++) {
+        const a = (m * Math.PI * 2) / 3;
+        this.spawnMiniDrone(ex + Math.cos(a) * 18, ey + Math.sin(a) * 18);
+      }
+      this.spawnTextPop(ex, ey - 16, 'SPLIT!', '#4EF2B8', 11);
+    }
+
+    // VOLATILE KILLS card: enemies explode & chain-detonate packs!
+    if (!silentSelfDestruct && stats.volatileLevel > 0) {
+      const blastR = 88 + stats.volatileLevel * 24;
+      const blastDmg = Math.round(28 * stats.volatileLevel * stats.damageMult);
+      this.detonateExplosion(ex, ey, blastR, blastDmg, false, PALETTE.amber);
+      // EMP DETONATION synergy: explosions unleash chain lightning!
+      if (this.runState.hasSynergy('emp_detonation')) {
+        this.triggerChainArcFromPos(ex, ey, blastDmg * 0.7, 3);
+      }
+    }
   }
 
   private damagePlayer(amount: number, srcX: number, srcY: number): void {
@@ -2064,6 +2608,28 @@ export class VaultScene extends Phaser.Scene {
     this.bullets = [];
     for (const s of this.shards) s.sprite.destroy();
     this.shards = [];
+    for (const p of this.props) p.sprite.destroy();
+    this.props = [];
+    for (const m of this.mines) {
+      m.arc.destroy();
+      m.core.destroy();
+    }
+    this.mines = [];
+    for (const w of this.wells) {
+      w.outer.destroy();
+      w.inner.destroy();
+    }
+    this.wells = [];
+    this.bolts = [];
+    for (const os of this.orbitalSprites) os.destroy();
+    this.orbitalSprites = [];
+    this.orbitalHitCd.clear();
+    if (this.overchargeZone) {
+      this.overchargeZone.gfx.destroy();
+      this.overchargeZone = null;
+    }
+    this.fxGfx?.clear();
+    this.beamGfx?.clear();
     this.spawnQueue = [];
   }
 
@@ -2255,7 +2821,13 @@ export class VaultScene extends Phaser.Scene {
     const damagePerPellet = Math.round(weapon.damage * stats.damageMult);
     const fireRate = weapon.fireRate * stats.fireRateMult;
     const dps = Math.round(weapon.damage * stats.damageMult * weapon.pellets * fireRate);
-    const hasteMult = this.killHasteTimer > 0 ? 1 + stats.killHasteStrength : 1;
+    const hasteMult = (this.killHasteTimer > 0 ? 1 + stats.killHasteStrength : 1) * (this.ultTimer > 0 ? 1.35 : 1);
+    const bloodDealAvailable =
+      this.phase === 'draft' &&
+      !this.runState.bloodDealUsedThisDraft &&
+      this.runState.wave >= 2 &&
+      this.runState.wave % 2 === 1 &&
+      this.hp > 40;
 
     this.onHudUpdate({
       phase: this.phase,
@@ -2268,6 +2840,15 @@ export class VaultScene extends Phaser.Scene {
       shield: Math.ceil(this.shield),
       maxShield: this.maxShield,
       dashCharge,
+      ultCharge: this.ultCharge,
+      ultActive: this.ultTimer > 0,
+      ultTimer: this.ultTimer,
+      grazeCount: this.grazeCount,
+      zoneProgress: this.overchargeZone?.progress ?? 0,
+      zoneActive: this.overchargeZone !== null,
+      activeSynergies: this.runState.getActiveSynergies(),
+      bloodDealAvailable,
+      draftSkipShards: 25 + this.runState.wave * 3,
       enemiesRemaining: this.spawnQueue.length + this.enemies.length,
       enemiesTotal: Math.max(1, this.waveTotalEnemies),
       bossName: boss?.name ?? null,
@@ -2309,6 +2890,627 @@ export class VaultScene extends Phaser.Scene {
       kioskOpen: this.kioskOpen,
       levelsOpen: this.levelsOpen,
       aimSettingsOpen: this.aimSettingsOpen,
+    });
+  }
+
+  // --- Game-Breaker Mechanics, Arena Props, Hazards & Mid-Wave Events ---
+
+  private addUltCharge(amount: number): void {
+    if (this.ultTimer > 0) return;
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    const prev = this.ultCharge;
+    this.ultCharge = Math.min(1, this.ultCharge + amount * stats.ultChargeMult);
+    if (prev < 1 && this.ultCharge >= 1) {
+      vaultAudio.playCardPick('rare');
+      this.spawnShockwave(this.px, this.py, PALETTE.violet, 14, 120, 0.35);
+      this.showToast('OVERCLOCK READY [Q]', '#B54CFF', 1.8);
+    }
+  }
+
+  private onBulletGraze(bx: number, by: number): void {
+    this.grazeCount += 1;
+    this.combo += 1;
+    this.comboTimer = 3.2;
+    this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - 0.12);
+    this.addUltCharge(0.06);
+    vaultAudio.playGraze();
+    this.spawnBurst((this.px + bx) * 0.5, (this.py + by) * 0.5, PALETTE.cyan, 4, 120);
+  }
+
+  private onPerfectDash(bx: number, by: number): void {
+    this.slowMoTimer = Math.max(this.slowMoTimer, 0.18);
+    this.addUltCharge(0.12);
+    this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - 0.25);
+    vaultAudio.playRicochet();
+    this.spawnShockwave(bx, by, PALETTE.cyan, 8, 68, 0.26);
+    this.spawnTextPop(this.px, this.py - 28, 'PERFECT!', '#00E5FF', 13);
+    // Fire 3 cyan counter-shards toward nearest enemy or outward!
+    const nearest = this.findAutoAimTarget(this.px, this.py, 'closest', 650);
+    const baseAngle = nearest ? Math.atan2(nearest.y - this.py, nearest.x - this.px) : this.playerAngle;
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    this.spawnSplitBolts(this.px, this.py, baseAngle, 3, Math.round(24 * stats.damageMult));
+  }
+
+  private spawnWaveProps(wave: number): void {
+    for (const p of this.props) p.sprite.destroy();
+    this.props = [];
+    const spots = [
+      { x: 0, y: -255 },
+      { x: 255, y: 0 },
+      { x: -255, y: 0 },
+      { x: 0, y: 265 },
+      { x: 145, y: -115 },
+      { x: -145, y: -115 },
+      { x: 145, y: 115 },
+      { x: -145, y: 115 },
+    ];
+    // Shuffle spots
+    for (let i = spots.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = spots[i];
+      spots[i] = spots[j];
+      spots[j] = tmp;
+    }
+    const fuelCount = wave >= 4 ? 3 : 2;
+    for (let i = 0; i < fuelCount; i++) {
+      const pt = spots[i];
+      const sprite = this.add.image(pt.x, pt.y, 'fuel_cell').setDepth(6);
+      this.props.push({ kind: 'fuel', sprite, x: pt.x, y: pt.y, radius: 18, hp: 28, maxHp: 28, hitFlash: 0 });
+    }
+    if (wave >= 2) {
+      const pt = spots[fuelCount];
+      const sprite = this.add.image(pt.x, pt.y, 'emp_pylon').setDepth(6);
+      this.props.push({ kind: 'emp', sprite, x: pt.x, y: pt.y, radius: 18, hp: 36, maxHp: 36, hitFlash: 0 });
+    }
+  }
+
+  private updateProps(dt: number): void {
+    for (const p of this.props) {
+      if (p.hitFlash > 0) {
+        p.hitFlash -= dt;
+        if (p.hitFlash <= 0) p.sprite.clearTint();
+      }
+      const pulse = 0.96 + 0.06 * Math.sin(this.runState.runTimeSec * 4.5 + p.x);
+      p.sprite.setScale(pulse);
+    }
+  }
+
+  private triggerArenaProp(prop: ArenaProp, index: number): void {
+    const px = prop.x;
+    const py = prop.y;
+    const kind = prop.kind;
+    prop.sprite.destroy();
+    this.props.splice(index, 1);
+
+    if (kind === 'fuel') {
+      const dmg = Math.round(95 * (1 + this.runState.wave * 0.16));
+      this.detonateExplosion(px, py, 165, dmg, false, PALETTE.amber);
+      this.spawnTextPop(px, py - 18, 'BOOM!', '#FFB020', 16);
+      // Chain-detonate nearby barrels!
+      for (let i = this.props.length - 1; i >= 0; i--) {
+        const other = this.props[i];
+        if (other && Math.hypot(other.x - px, other.y - py) < 170) {
+          this.triggerArenaProp(other, i);
+        }
+      }
+    } else {
+      // EMP Pylon: arena-wide stun + clears all enemy bullets!
+      vaultAudio.playExplosion(true);
+      this.clearEnemyBullets();
+      this.spawnShockwave(px, py, PALETTE.cyan, 18, 620, 0.72);
+      this.cameras.main.shake(220, 0.01);
+      for (const e of this.enemies) {
+        e.stunTimer = Math.max(e.stunTimer ?? 0, 2.3);
+      }
+      this.showToast('EMP BLAST · ALL ENEMIES STUNNED', '#00E5FF', 1.8);
+    }
+  }
+
+  private syncOrbitalSprites(): void {
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    while (this.orbitalSprites.length < stats.orbitalCount) {
+      const img = this.add.image(this.px, this.py, 'orbital_blade').setScale(0.95).setDepth(13);
+      this.orbitalSprites.push(img);
+    }
+    while (this.orbitalSprites.length > stats.orbitalCount) {
+      this.orbitalSprites.pop()?.destroy();
+    }
+  }
+
+  private updateOrbitals(dt: number): void {
+    const count = this.orbitalSprites.length;
+    if (count === 0) return;
+    const storm = this.stormBladeTimer > 0;
+    this.orbitalAngle += dt * (storm ? 7.8 : 4.2);
+    const orbitR = storm ? 94 : 68;
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    const dmg = Math.round(28 * stats.damageMult * (storm ? 1.55 : 1));
+
+    // Decay per-enemy orbital hit cooldown
+    for (const [enemy, cd] of this.orbitalHitCd.entries()) {
+      if (cd - dt <= 0 || !this.enemies.includes(enemy)) this.orbitalHitCd.delete(enemy);
+      else this.orbitalHitCd.set(enemy, cd - dt);
+    }
+
+    for (let i = 0; i < count; i++) {
+      const a = this.orbitalAngle + (i * Math.PI * 2) / count;
+      const bx = this.px + Math.cos(a) * orbitR;
+      const by = this.py + Math.sin(a) * orbitR;
+      const spr = this.orbitalSprites[i];
+      spr.setPosition(bx, by).setRotation(this.orbitalAngle * 3.2).setScale(storm ? 1.25 : 0.95);
+
+      // Delete enemy bullets on contact!
+      for (let bIdx = this.bullets.length - 1; bIdx >= 0; bIdx--) {
+        const b = this.bullets[bIdx];
+        if (!b.fromPlayer && Math.hypot(b.x - bx, b.y - by) <= b.radius + (storm ? 24 : 18)) {
+          this.sparkEmitter.setParticleTint(PALETTE.violet);
+          this.sparkEmitter.emitParticleAt(b.x, b.y, 2);
+          b.sprite.destroy();
+          this.bullets.splice(bIdx, 1);
+        }
+      }
+
+      // Shred enemies!
+      for (let j = this.enemies.length - 1; j >= 0; j--) {
+        const e = this.enemies[j];
+        if (this.orbitalHitCd.has(e)) continue;
+        if (Math.hypot(e.x - bx, e.y - by) <= e.radius + (storm ? 24 : 18)) {
+          this.orbitalHitCd.set(e, 0.24);
+          this.damageEnemy(e, j, dmg, Math.cos(a), Math.sin(a), 110);
+        }
+      }
+    }
+  }
+
+  private spawnPulseMine(x: number, y: number, level: number): void {
+    const outerR = 92 + level * 22;
+    const arc = this.add
+      .arc(x, y, 18, 0, 360, false, PALETTE.cyan, 0.14)
+      .setStrokeStyle(2.5, PALETTE.cyan, 0.9)
+      .setDepth(6);
+    const core = this.add.arc(x, y, 7, 0, 360, false, PALETTE.amber, 0.95).setDepth(7);
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    this.mines.push({
+      arc,
+      core,
+      x,
+      y,
+      timer: 0.72,
+      radius: outerR,
+      damage: Math.round(42 * level * stats.damageMult),
+    });
+  }
+
+  private updateMines(dt: number): void {
+    for (let i = this.mines.length - 1; i >= 0; i--) {
+      const m = this.mines[i];
+      m.timer -= dt;
+      const p = Math.max(0, 1 - m.timer / 0.72);
+      m.arc.setRadius(18 + p * (m.radius - 18));
+      m.core.setScale(1 + p * 0.65);
+      if (m.timer <= 0) {
+        this.detonateExplosion(m.x, m.y, m.radius, m.damage, false, PALETTE.cyan);
+        for (const e of this.enemies) {
+          if (Math.hypot(e.x - m.x, e.y - m.y) <= m.radius + e.radius) {
+            e.stunTimer = Math.max(e.stunTimer ?? 0, 0.95);
+          }
+        }
+        m.arc.destroy();
+        m.core.destroy();
+        this.mines.splice(i, 1);
+      }
+    }
+  }
+
+  private spawnGravityWell(x: number, y: number, level: number, bulletDmg: number): void {
+    const r = 135 + level * 26;
+    const outer = this.add
+      .arc(x, y, r, 0, 360, false, PALETTE.violet, 0.1)
+      .setStrokeStyle(2.5, PALETTE.violet, 0.78)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(4);
+    const inner = this.add
+      .arc(x, y, 16, 0, 360, false, 0x160524, 0.92)
+      .setStrokeStyle(2, PALETTE.cyan, 0.85)
+      .setDepth(5);
+    this.wells.push({
+      outer,
+      inner,
+      x,
+      y,
+      life: 2.6,
+      maxLife: 2.6,
+      radius: r,
+      dps: Math.round((26 + bulletDmg * 0.8) * level),
+      tickTimer: 0.25,
+    });
+  }
+
+  private updateWells(dt: number): void {
+    for (let i = this.wells.length - 1; i >= 0; i--) {
+      const w = this.wells[i];
+      w.life -= dt;
+      w.tickTimer -= dt;
+      const pulse = 0.9 + 0.14 * Math.sin(w.life * 10);
+      w.outer.setScale(pulse).setAlpha(Math.min(1, w.life * 1.4));
+      w.inner.setScale(1 + Math.sin(w.life * 14) * 0.2);
+
+      // Pull enemies toward singularity center!
+      for (const e of this.enemies) {
+        if (e.kind === 'boss' || e.kind === 'mirror') continue;
+        const dx = w.x - e.x;
+        const dy = w.y - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d < w.radius && d > 12) {
+          const pull = (1 - d / w.radius) * 320 * dt;
+          e.x += (dx / d) * pull;
+          e.y += (dy / d) * pull;
+        }
+      }
+
+      if (w.tickTimer <= 0) {
+        w.tickTimer = 0.28;
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (Math.hypot(e.x - w.x, e.y - w.y) <= w.radius) {
+            this.damageEnemy(e, j, Math.round(w.dps * 0.28), 0, 0, 0);
+          }
+        }
+      }
+
+      if (w.life <= 0) {
+        this.spawnShockwave(w.x, w.y, PALETTE.violet, 14, w.radius * 0.8, 0.3);
+        w.outer.destroy();
+        w.inner.destroy();
+        this.wells.splice(i, 1);
+      }
+    }
+  }
+
+  private updateHazardBeams(dt: number): void {
+    this.beamGfx.clear();
+    const wave = this.runState.wave;
+    if (wave < 4 || this.hellstormActive) return;
+
+    const beamCount = wave >= 7 ? 2 : 1;
+    this.hazardAngle += dt * (wave >= 7 ? 0.56 : 0.44);
+    this.hazardPhaseTimer -= dt;
+    if (this.hazardPhaseTimer <= 0) {
+      this.hazardActive = !this.hazardActive;
+      this.hazardPhaseTimer = this.hazardActive ? 3.8 : 2.1;
+      if (this.hazardActive) this.spawnShockwave(0, 0, PALETTE.crimson, 48, 120, 0.3);
+    }
+
+    const len = ARENA_RADIUS - 18;
+    for (let i = 0; i < beamCount; i++) {
+      const a = this.hazardAngle + (i * Math.PI * 2) / beamCount;
+      const sx = Math.cos(a) * MONOLITH_RADIUS;
+      const sy = Math.sin(a) * MONOLITH_RADIUS;
+      const ex = Math.cos(a) * len;
+      const ey = Math.sin(a) * len;
+
+      if (!this.hazardActive) {
+        // Amber telegraph line
+        this.beamGfx.lineStyle(3, PALETTE.amber, 0.32 + 0.16 * Math.sin(this.hazardPhaseTimer * 14));
+        this.beamGfx.beginPath();
+        this.beamGfx.moveTo(sx, sy);
+        this.beamGfx.lineTo(ex, ey);
+        this.beamGfx.strokePath();
+      } else {
+        // Active crimson laser beam (dash through safely!)
+        this.beamGfx.lineStyle(12, PALETTE.crimson, 0.25);
+        this.beamGfx.beginPath();
+        this.beamGfx.moveTo(sx, sy);
+        this.beamGfx.lineTo(ex, ey);
+        this.beamGfx.strokePath();
+
+        this.beamGfx.lineStyle(4, 0xffd1db, 0.92);
+        this.beamGfx.beginPath();
+        this.beamGfx.moveTo(sx, sy);
+        this.beamGfx.lineTo(ex, ey);
+        this.beamGfx.strokePath();
+
+        // Player hit check via segment distance
+        const dx = ex - sx;
+        const dy = ey - sy;
+        const t = Math.max(0, Math.min(1, ((this.px - sx) * dx + (this.py - sy) * dy) / (dx * dx + dy * dy)));
+        const cx = sx + dx * t;
+        const cy = sy + dy * t;
+        if (Math.hypot(this.px - cx, this.py - cy) < 16 && this.dashTimer <= 0) {
+          this.damagePlayer(Math.round(16 + wave * 1.6), cx, cy);
+        }
+      }
+    }
+  }
+
+  private updateMidWaveEvents(dt: number): void {
+    // Update active Overcharge Zone capture ring
+    if (this.overchargeZone) {
+      const z = this.overchargeZone;
+      z.life -= dt;
+      const inside = Math.hypot(this.px - z.x, this.py - z.y) <= z.radius;
+      if (inside) {
+        z.progress = Math.min(1, z.progress + dt / z.neededSec);
+      } else {
+        z.progress = Math.max(0, z.progress - dt * 0.14);
+      }
+      z.gfx.clear();
+      z.gfx.fillStyle(PALETTE.violet, inside ? 0.18 : 0.08);
+      z.gfx.fillCircle(z.x, z.y, z.radius);
+      z.gfx.lineStyle(3, inside ? PALETTE.cyan : PALETTE.violet, 0.72);
+      z.gfx.strokeCircle(z.x, z.y, z.radius);
+      if (z.progress > 0) {
+        z.gfx.lineStyle(5, PALETTE.amber, 0.95);
+        z.gfx.beginPath();
+        z.gfx.arc(z.x, z.y, z.radius + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * z.progress);
+        z.gfx.strokePath();
+      }
+      if (z.progress >= 1) {
+        this.runState.titanBountyPendingMythic = true;
+        this.shield = this.maxShield;
+        vaultAudio.playCardPick('mythic');
+        this.spawnShockwave(z.x, z.y, PALETTE.violet, 20, 260, 0.55);
+        this.showToast('OVERCHARGED! MYTHIC NEXT DRAFT', '#B54CFF', 2.4);
+        z.gfx.destroy();
+        this.overchargeZone = null;
+      } else if (z.life <= 0) {
+        z.gfx.destroy();
+        this.overchargeZone = null;
+      }
+    }
+
+    if (this.runState.wave < 2 || this.hellstormActive || this.runState.wave === 10) return;
+    this.eventSpawnTimer -= dt;
+    if (this.eventSpawnTimer <= 0) {
+      if (!this.lootDroneSpawnedThisWave) {
+        this.lootDroneSpawnedThisWave = true;
+        this.spawnEnemy('loot_drone', Math.floor(Math.random() * 4));
+        this.eventSpawnTimer = 6.5;
+      } else if (!this.zoneSpawnedThisWave && !this.overchargeZone) {
+        this.zoneSpawnedThisWave = true;
+        this.spawnOverchargeZone();
+        this.eventSpawnTimer = 999;
+      }
+    }
+  }
+
+  private spawnOverchargeZone(): void {
+    const spots = [
+      { x: 0, y: -230 },
+      { x: 230, y: 0 },
+      { x: -230, y: 0 },
+      { x: 0, y: 230 },
+    ];
+    const pt = spots[Math.floor(Math.random() * spots.length)];
+    const gfx = this.add.graphics().setDepth(-3);
+    this.overchargeZone = {
+      x: pt.x,
+      y: pt.y,
+      radius: 72,
+      life: 11.5,
+      progress: 0,
+      neededSec: 3.8,
+      gfx,
+    };
+    this.showToast('CAPTURE ZONE → MYTHIC CARD!', '#B54CFF', 2.2);
+  }
+
+  private triggerChainArc(originEnemy: EnemyEntity, dmg: number, count: number): void {
+    this.triggerChainArcFromPos(originEnemy.x, originEnemy.y, dmg, count, originEnemy);
+  }
+
+  private triggerChainArcFromPos(
+    ox: number,
+    oy: number,
+    dmg: number,
+    count: number,
+    exclude?: EnemyEntity,
+  ): void {
+    const visited = new Set<EnemyEntity>();
+    if (exclude) visited.add(exclude);
+    let curX = ox;
+    let curY = oy;
+    for (let k = 0; k < count; k++) {
+      let best: EnemyEntity | null = null;
+      let bestIdx = -1;
+      let bestD = 225;
+      for (let j = 0; j < this.enemies.length; j++) {
+        const e = this.enemies[j];
+        if (visited.has(e)) continue;
+        const d = Math.hypot(e.x - curX, e.y - curY);
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+          bestIdx = j;
+        }
+      }
+      if (!best || bestIdx === -1) break;
+      visited.add(best);
+      this.pushLightningBolt(curX, curY, best.x, best.y, PALETTE.cyan);
+      vaultAudio.playZap();
+      const bx = best.x;
+      const by = best.y;
+      this.damageEnemy(best, bestIdx, Math.round(dmg), 0, 0, 0);
+      curX = bx;
+      curY = by;
+    }
+  }
+
+  private pushLightningBolt(x1: number, y1: number, x2: number, y2: number, color: number): void {
+    const pts: Array<{ x: number; y: number }> = [{ x: x1, y: y1 }];
+    const segs = 4;
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      pts.push({
+        x: x1 + (x2 - x1) * t + (Math.random() - 0.5) * 24,
+        y: y1 + (y2 - y1) * t + (Math.random() - 0.5) * 24,
+      });
+    }
+    pts.push({ x: x2, y: y2 });
+    this.bolts.push({ points: pts, color, life: 0.16, maxLife: 0.16 });
+  }
+
+  private updateLightningFx(dt: number): void {
+    this.fxGfx.clear();
+    for (let i = this.bolts.length - 1; i >= 0; i--) {
+      const bolt = this.bolts[i];
+      bolt.life -= dt;
+      if (bolt.life <= 0) {
+        this.bolts.splice(i, 1);
+        continue;
+      }
+      const alpha = bolt.life / bolt.maxLife;
+      this.fxGfx.lineStyle(3.2, bolt.color, alpha);
+      this.fxGfx.beginPath();
+      this.fxGfx.moveTo(bolt.points[0].x, bolt.points[0].y);
+      for (let p = 1; p < bolt.points.length; p++) {
+        this.fxGfx.lineTo(bolt.points[p].x, bolt.points[p].y);
+      }
+      this.fxGfx.strokePath();
+    }
+  }
+
+  private spawnSplitBolts(x: number, y: number, baseAngle: number, count: number, dmg: number): void {
+    for (let i = 0; i < count; i++) {
+      const a = baseAngle + (i - (count - 1) / 2) * 0.72 + (Math.random() - 0.5) * 0.15;
+      const sprite = this.add
+        .image(x, y, 'bullet_pill')
+        .setRotation(a)
+        .setScale(0.48, 0.42)
+        .setTint(PALETTE.cyan)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(11);
+      this.bullets.push({
+        sprite,
+        fromPlayer: true,
+        isMini: true,
+        x,
+        y,
+        vx: Math.cos(a) * 690,
+        vy: Math.sin(a) * 690,
+        radius: 4,
+        damage: Math.max(4, Math.round(dmg)),
+        pierce: 0,
+        bounces: 0,
+        splashRadius: 0,
+        knockback: 35,
+        life: 0.48,
+        hitSet: new Set(),
+      });
+    }
+  }
+
+  private applySplashDamage(x: number, y: number, radius: number, dmg: number, skip: EnemyEntity): void {
+    this.spawnShockwave(x, y, PALETTE.violet, 8, radius, 0.22);
+    for (let j = this.enemies.length - 1; j >= 0; j--) {
+      const e = this.enemies[j];
+      if (!e || e === skip) continue;
+      if (Math.hypot(e.x - x, e.y - y) <= radius + e.radius) {
+        this.damageEnemy(e, j, Math.round(dmg), e.x - x, e.y - y, 50);
+      }
+    }
+  }
+
+  private detonateExplosion(
+    x: number,
+    y: number,
+    radius: number,
+    dmg: number,
+    canHurtPlayer: boolean,
+    color: number,
+  ): void {
+    vaultAudio.playExplosion(radius > 125);
+    this.spawnShockwave(x, y, color, 14, radius, 0.36);
+    this.spawnBurst(x, y, color, radius > 125 ? 24 : 14, 260);
+    this.cameras.main.shake(radius > 125 ? 190 : 110, radius > 125 ? 0.009 : 0.005);
+
+    for (let j = this.enemies.length - 1; j >= 0; j--) {
+      const e = this.enemies[j];
+      if (!e) continue;
+      if (Math.hypot(e.x - x, e.y - y) <= radius + e.radius) {
+        this.damageEnemy(e, j, Math.round(dmg), e.x - x, e.y - y, 180);
+      }
+    }
+    if (canHurtPlayer && Math.hypot(this.px - x, this.py - y) <= radius) {
+      this.damagePlayer(Math.round(dmg * 0.45), x, y);
+    }
+  }
+
+  private spawnMiniDrone(x: number, y: number): void {
+    const wave = this.runState.wave;
+    const scaleHp = Math.pow(1.2, wave - 1);
+    const sprite = this.add.image(x, y, 'enemy_striker').setScale(0.68).setTint(0x4ef2b8).setDepth(10);
+    const hpBarBg = this.add.rectangle(x, y - 16, 22, 4, 0x0b0f17, 0.85).setDepth(14);
+    const hpBarFill = this.add.rectangle(x, y - 16, 22, 4, 0x4ef2b8, 0.95).setDepth(15);
+    this.waveTotalEnemies += 1;
+    this.enemies.push({
+      sprite,
+      hpBarBg,
+      hpBarFill,
+      kind: 'striker',
+      isMini: true,
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 140,
+      vy: (Math.random() - 0.5) * 140,
+      radius: 11,
+      hp: Math.round(24 * scaleHp),
+      maxHp: Math.round(24 * scaleHp),
+      speed: 220 + Math.min(80, wave * 5),
+      damage: Math.round(9 * this.getEnemyDamageScale(wave)),
+      shardValue: 1,
+      attackTimer: 1,
+      telegraphTimer: 0,
+      aimAngle: 0,
+      hitFlash: 0,
+      phase: 1,
+      spinAngle: 0,
+      stunTimer: 0.15,
+    });
+  }
+
+  private estimateSurfaceNormal(prevX: number, prevY: number, curX: number, curY: number): { x: number; y: number } {
+    // Check central monolith normal first
+    const md = Math.hypot(curX, curY);
+    if (md < MONOLITH_RADIUS + 20 && md > 0.001) {
+      return { x: curX / md, y: curY / md };
+    }
+    // Check octagon wall normal
+    let maxProj = -Infinity;
+    let bestN = { x: -(curX - prevX), y: -(curY - prevY) };
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const nx = Math.cos(a);
+      const ny = Math.sin(a);
+      const proj = curX * nx + curY * ny;
+      if (proj > maxProj) {
+        maxProj = proj;
+        bestN = { x: -nx, y: -ny };
+      }
+    }
+    const len = Math.hypot(bestN.x, bestN.y) || 1;
+    return { x: bestN.x / len, y: bestN.y / len };
+  }
+
+  private spawnTextPop(x: number, y: number, text: string, color: string, size = 12): void {
+    const txt = this.add
+      .text(x, y, text, {
+        fontFamily: 'Chakra Petch, sans-serif',
+        fontSize: `${size}px`,
+        fontStyle: 'bold',
+        color,
+        stroke: '#0C1018',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5)
+      .setDepth(26);
+    this.tweens.add({
+      targets: txt,
+      y: y - 34,
+      alpha: 0,
+      duration: 620,
+      ease: 'Cubic.easeOut',
+      onComplete: () => txt.destroy(),
     });
   }
 }

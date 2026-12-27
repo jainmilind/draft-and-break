@@ -14,6 +14,14 @@ const CARD_SVGS: Record<CardId, string> = {
   double_trouble: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`,
   zero_brake: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/><path d="M4 4l16 16"/></svg>`,
   titan_bounty: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l4 4 5-7 5 7 4-4-2 12H5L3 7z"/></svg>`,
+  chain_arc: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h6l-1 8 11-12h-6l-1-8z"/><circle cx="19" cy="5" r="2"/></svg>`,
+  volatile_kills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15 8 22 9 17 14 18 21 12 17 6 21 7 14 2 9 9 8 12 2"/></svg>`,
+  ricochet: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 18 11 7 17 15 21 8"/><polyline points="17 8 21 8 21 12"/></svg>`,
+  orbital_drone: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-35 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(35 12 12)"/></svg>`,
+  split_shot: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="12" x2="11" y2="12"/><path d="M11 12l8-6"/><path d="M11 12l8 6"/><circle cx="19.5" cy="5.5" r="1.5"/><circle cx="19.5" cy="18.5" r="1.5"/></svg>`,
+  dash_nova: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="4 3"/><circle cx="12" cy="12" r="4"/></svg>`,
+  singularity: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2a10 10 0 0 1 8.66 5"/><path d="M20.66 17A10 10 0 0 1 12 22"/><path d="M3.34 7A10 10 0 0 0 3.34 17"/></svg>`,
+  blood_pact: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5s7 7.2 7 12.2a7 7 0 1 1-14 0C5 9.7 12 2.5 12 2.5z"/><path d="M9.5 14.5l5-5M9.5 9.5l5 5"/></svg>`,
 };
 
 const METRIC_SVGS = {
@@ -76,6 +84,7 @@ export class HudController {
           <div class="joy-base"><div class="joy-knob" id="joy-move-knob"></div></div>
         </div>
         <div class="mobile-btns">
+          <button class="mob-btn mob-ult" id="mob-ult">ULT</button>
           <button class="mob-btn mob-dash" id="mob-dash">DASH</button>
           <button class="mob-btn mob-fire" id="mob-fire">FIRE</button>
         </div>
@@ -100,6 +109,7 @@ export class HudController {
   private setupTouchControls(): void {
     const joy = this.root.querySelector('#joy-move') as HTMLElement;
     const knob = this.root.querySelector('#joy-move-knob') as HTMLElement;
+    const ultBtn = this.root.querySelector('#mob-ult') as HTMLElement;
     const dashBtn = this.root.querySelector('#mob-dash') as HTMLElement;
     const fireBtn = this.root.querySelector('#mob-fire') as HTMLElement;
 
@@ -141,6 +151,10 @@ export class HudController {
     joy.addEventListener('touchend', resetJoy);
     joy.addEventListener('touchcancel', resetJoy);
 
+    ultBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.scene.triggerMobileUlt();
+    });
     dashBtn.addEventListener('touchstart', (e) => {
       e.preventDefault();
       this.scene.triggerMobileDash();
@@ -200,6 +214,14 @@ export class HudController {
       const hpPct = Math.max(0, Math.min(100, (s.hp / Math.max(1, s.maxHp)) * 100));
       const shPct = Math.max(0, Math.min(100, (s.shield / Math.max(1, s.maxShield)) * 100));
       const dashPct = Math.round(s.dashCharge * 100);
+      const ultPct = Math.round(s.ultCharge * 100);
+      const ultReady = ultPct >= 100 && !s.ultActive;
+      const synergyBadges = s.activeSynergies
+        .map(
+          (syn) =>
+            `<span class="synergy-pill" style="--sc:${syn.colorHex}" title="${syn.desc}">⚡ ${syn.title}</span>`,
+        )
+        .join('');
       const waveProgress = s.hellstormActive
         ? `HELLSTORM · ${s.hellstormSec.toFixed(1)}s`
         : s.isEndless
@@ -257,6 +279,8 @@ export class HudController {
             ${s.phase !== 'prep' && s.shardsBanked > 0 ? `<span class="shard-sub">BANK ${s.shardsBanked}</span>` : ''}
           </div>
           ${s.combo >= 3 ? `<div class="combo-badge"><span>${s.combo}×</span> STREAK</div>` : ''}
+          ${s.grazeCount > 0 ? `<div class="graze-badge">GRAZE <b>${s.grazeCount}</b></div>` : ''}
+          ${s.zoneActive ? `<div class="zone-badge">ZONE <b>${Math.round(s.zoneProgress * 100)}%</b></div>` : ''}
         </div>
 
         <div class="metrics-rail">
@@ -322,17 +346,35 @@ export class HudController {
             </div>
             <div class="weapon-pill" style="--wc:${s.weapon.colorHex}">${s.weapon.name}</div>
           </div>
+          <button class="ult-bar ${ultReady ? 'is-ready' : ''} ${s.ultActive ? 'is-active' : ''}" id="btn-hud-ult" title="Activate Overclock [Q / E]">
+            <div class="ult-fill" style="width:${s.ultActive ? Math.min(100, (s.ultTimer / 4.6) * 100) : ultPct}%"></div>
+            <span>${
+              s.ultActive
+                ? `⚡ OVERCLOCK ${s.ultTimer.toFixed(1)}s`
+                : ultReady
+                  ? '⚡ OVERCLOCK READY [Q]'
+                  : `OVERCLOCK ${ultPct}% [Q]`
+            }</span>
+          </button>
         </div>
 
-        ${activeBadges ? `<div class="hud-bottom-right">${activeBadges}</div>` : ''}
+        ${
+          activeBadges || synergyBadges
+            ? `<div class="hud-bottom-right">${synergyBadges ? `<div class="synergy-row">${synergyBadges}</div>` : ''}<div class="mini-card-row">${activeBadges}</div></div>`
+            : ''
+        }
       `;
+      this.combatHud.querySelector('#btn-hud-ult')?.addEventListener('click', () => this.scene.tryActivateOverclock());
     } else {
       this.combatHud.style.display = 'none';
     }
 
     // Re-render modal overlay only when phase or key state changes (prevents DOM button flicker!)
     const titleKey = s.phase === 'title' ? `${s.shardsBanked}|${s.profile.maxUnlockedWave}|${s.profile.highestWave}` : '';
-    const draftKey = s.phase === 'draft' ? `${s.rerolls}|${s.draftAdRerollUsed}|${s.draftChoices.map((c) => c.id).join(',')}` : '';
+    const draftKey =
+      s.phase === 'draft'
+        ? `${s.rerolls}|${s.draftAdRerollUsed}|${s.bloodDealAvailable}|${s.draftChoices.map((c) => c.id).join(',')}`
+        : '';
     const kioskKey = s.phase === 'prep' ? `${s.kioskOpen}|${s.shardsBanked}|${Object.values(s.profile.upgrades).join(',')}` : '';
     const summaryKey = s.phase === 'gameover' && s.summary ? `${s.summary.waveReached}|${s.summary.canRevive}|${s.summary.isVictoryAscend}` : '';
 
@@ -367,7 +409,7 @@ export class HudController {
               ? `<div class="title-meta">BEST WAVE <b>${s.profile.highestWave}</b>${
                   s.profile.fastestWave10Sec ? ` · FASTEST W10 <b>${fmtTime(s.profile.fastestWave10Sec)}</b>` : ''
                 }</div>`
-              : `<div class="title-controls">WASD Move · Space Dash · Auto/Manual Aim [Top-Right]</div>`
+              : `<div class="title-controls">WASD Move · Space Dash · Q Overclock · Auto/Manual [Top-Right]</div>`
           }
         </div>
       `;
@@ -457,6 +499,14 @@ export class HudController {
             <button class="btn-secondary" id="btn-reroll" ${s.rerolls <= 0 ? 'disabled' : ''}>
               REROLL [R] (${s.rerolls})
             </button>
+            <button class="btn-secondary" id="btn-skip-draft">
+              SKIP (+${s.draftSkipShards} ◆)
+            </button>
+            ${
+              s.bloodDealAvailable
+                ? `<button class="btn-crimson" id="btn-blood-deal">BLOOD DEAL (-30 HP → MYTHIC)</button>`
+                : ''
+            }
             ${
               s.rerolls <= 0 && !s.draftAdRerollUsed && s.rewardedAvailable
                 ? `<button class="btn-amber" id="btn-ad-reroll">▶ FREE REROLL (AD)</button>`
@@ -472,6 +522,9 @@ export class HudController {
         });
       });
       this.overlayLayer.querySelector('#btn-reroll')!.addEventListener('click', () => this.scene.rerollDraft());
+      this.overlayLayer.querySelector('#btn-skip-draft')!.addEventListener('click', () => this.scene.skipDraftForShards());
+      const dealBtn = this.overlayLayer.querySelector('#btn-blood-deal');
+      if (dealBtn) dealBtn.addEventListener('click', () => this.scene.takeBloodDeal());
       const adBtn = this.overlayLayer.querySelector('#btn-ad-reroll');
       if (adBtn) adBtn.addEventListener('click', () => this.scene.rerollDraftWithAd());
       return;

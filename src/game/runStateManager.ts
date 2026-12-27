@@ -1,5 +1,5 @@
 import { CARD_BY_ID } from './cardCatalog';
-import { CardDef, CardId, PlayerProfile, WEAPONS, WeaponDef } from './types';
+import { CardDef, CardId, PlayerProfile, SYNERGIES, SynergyDef, SynergyId, WEAPONS, WeaponDef } from './types';
 
 export interface DerivedStats {
   maxHp: number;
@@ -21,6 +21,14 @@ export interface DerivedStats {
   killHasteStrength: number;
   guaranteeMythicNext: boolean;
   rouletteActive: boolean;
+  chainArcCount: number;
+  volatileLevel: number;
+  bonusBounces: number;
+  orbitalCount: number;
+  splitCount: number;
+  dashNovaLevel: number;
+  singularityLevel: number;
+  ultChargeMult: number;
 }
 
 export class RunStateManager {
@@ -37,6 +45,8 @@ export class RunStateManager {
   runTimeSec = 0;
   draftAdRerollUsed = false;
   titanBountyPendingMythic = false;
+  bloodDealUsedThisDraft = false;
+  unlockedSynergies = new Set<SynergyId>();
 
   reset(profile: PlayerProfile): void {
     this.stacks = {};
@@ -52,13 +62,21 @@ export class RunStateManager {
     this.runTimeSec = 0;
     this.draftAdRerollUsed = false;
     this.titanBountyPendingMythic = false;
+    this.bloodDealUsedThisDraft = false;
+    this.unlockedSynergies.clear();
   }
 
   getStack(id: CardId): number {
     return this.stacks[id] ?? 0;
   }
 
-  applyCard(id: CardId): { weaponChanged: boolean; newWeapon: WeaponDef; maxHpDelta: number; maxShieldDelta: number } {
+  applyCard(id: CardId): {
+    weaponChanged: boolean;
+    newWeapon: WeaponDef;
+    maxHpDelta: number;
+    maxShieldDelta: number;
+    newSynergy: SynergyDef | null;
+  } {
     const prevWeapon = this.weaponTier;
     const prevStats = this.computeStats(this._lastProfile);
 
@@ -74,13 +92,32 @@ export class RunStateManager {
       this.titanBountyPendingMythic = true;
     }
 
+    let newSynergy: SynergyDef | null = null;
+    for (const syn of SYNERGIES) {
+      if (this.unlockedSynergies.has(syn.id)) continue;
+      if (this.getStack(syn.requires[0]) > 0 && this.getStack(syn.requires[1]) > 0) {
+        this.unlockedSynergies.add(syn.id);
+        newSynergy = syn;
+        break;
+      }
+    }
+
     const nextStats = this.computeStats(this._lastProfile);
     return {
       weaponChanged: this.weaponTier !== prevWeapon,
       newWeapon: this.getWeapon(),
       maxHpDelta: nextStats.maxHp - prevStats.maxHp,
       maxShieldDelta: nextStats.maxShield - prevStats.maxShield,
+      newSynergy,
     };
+  }
+
+  hasSynergy(id: SynergyId): boolean {
+    return this.unlockedSynergies.has(id);
+  }
+
+  getActiveSynergies(): SynergyDef[] {
+    return SYNERGIES.filter((s) => this.unlockedSynergies.has(s.id));
   }
 
   private _lastProfile: PlayerProfile | null = null;
@@ -119,11 +156,19 @@ export class RunStateManager {
     const doubleT = this.getStack('double_trouble');
     const zeroB = this.getStack('zero_brake');
     const titan = this.getStack('titan_bounty');
+    const chain = this.getStack('chain_arc');
+    const volatile = this.getStack('volatile_kills');
+    const ricochet = this.getStack('ricochet');
+    const orbital = this.getStack('orbital_drone');
+    const split = this.getStack('split_shot');
+    const dashNova = this.getStack('dash_nova');
+    const singularity = this.getStack('singularity');
+    const bloodPact = this.getStack('blood_pact');
 
     const aegisBonus = (profile?.upgrades.aegisPlating ?? 0) * 15;
     const shardUpgradeMult = 1 + (profile?.upgrades.shardSiphon ?? 0) * 0.2;
 
-    const maxHp = Math.max(30, Math.round(100 * Math.pow(0.55, glass)));
+    const maxHp = Math.max(25, Math.round(100 * Math.pow(0.55, glass) - bloodPact * 30));
     const maxShield = 50 + aegisBonus + kinetic * 15;
     const moveSpeed = Math.round(
       275 *
@@ -136,7 +181,7 @@ export class RunStateManager {
       Math.pow(1.08, leech) *
       Math.pow(1.2, roulette) *
       Math.pow(1.8, glass);
-    const fireRateMult = Math.pow(1.25, rapid) * Math.pow(1.12, overdrive);
+    const fireRateMult = Math.pow(1.25, rapid) * Math.pow(1.12, overdrive) * Math.pow(1.4, bloodPact);
     const dashDistance = Math.round(170 * Math.pow(1.35, lowG));
     const dashCooldown = Math.max(0.42, 1.35 * Math.pow(0.78, lowG) * Math.pow(0.9, overdrive));
 
@@ -160,6 +205,14 @@ export class RunStateManager {
       killHasteStrength: rapid > 0 ? 0.12 + rapid * 0.06 : 0,
       guaranteeMythicNext: this.titanBountyPendingMythic,
       rouletteActive: roulette > 0,
+      chainArcCount: chain * 2,
+      volatileLevel: volatile,
+      bonusBounces: ricochet * 2,
+      orbitalCount: orbital * 2,
+      splitCount: split > 0 ? 1 + split : 0,
+      dashNovaLevel: dashNova,
+      singularityLevel: singularity,
+      ultChargeMult: Math.pow(2.2, bloodPact),
     };
   }
 

@@ -154,6 +154,112 @@ export const CARD_CATALOG: CardDef[] = [
       { label: '+45% BOSS HP', tone: 'neg' },
     ],
   },
+
+  // Game-Breaker Mechanics (8)
+  {
+    id: 'chain_arc',
+    title: 'CHAIN ARC',
+    rarity: 'rare',
+    category: 'weapon',
+    icon: 'chain_arc',
+    weight: 1.35,
+    maxStacks: 4,
+    tags: [
+      { label: 'ZAP 2 FOES / HIT', tone: 'special' },
+      { label: 'LIGHTNING CHAIN', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'volatile_kills',
+    title: 'VOLATILE KILLS',
+    rarity: 'rare',
+    category: 'weapon',
+    icon: 'volatile_kills',
+    weight: 1.35,
+    maxStacks: 4,
+    tags: [
+      { label: 'CORPSES EXPLODE', tone: 'special' },
+      { label: 'CHAIN BLASTS', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'ricochet',
+    title: 'RICOCHET',
+    rarity: 'common',
+    category: 'weapon',
+    icon: 'ricochet',
+    weight: 1.3,
+    maxStacks: 3,
+    tags: [
+      { label: '+2 WALL BOUNCES', tone: 'special' },
+      { label: '+18% DMG / BOUNCE', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'orbital_drone',
+    title: 'ORBITAL SAW',
+    rarity: 'mythic',
+    category: 'survival',
+    icon: 'orbital_drone',
+    weight: 0.95,
+    maxStacks: 3,
+    tags: [
+      { label: '+2 ORBITING BLADES', tone: 'special' },
+      { label: 'BLOCKS BULLETS', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'split_shot',
+    title: 'SPLIT SHOT',
+    rarity: 'rare',
+    category: 'weapon',
+    icon: 'split_shot',
+    weight: 1.25,
+    maxStacks: 3,
+    tags: [
+      { label: 'SPLIT ON HIT', tone: 'special' },
+      { label: '+2 MINI BOLTS', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'dash_nova',
+    title: 'DASH NOVA',
+    rarity: 'common',
+    category: 'survival',
+    icon: 'dash_nova',
+    weight: 1.25,
+    maxStacks: 3,
+    tags: [
+      { label: 'DROP PULSE MINE', tone: 'special' },
+      { label: 'STUNS ENEMIES', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'singularity',
+    title: 'SINGULARITY',
+    rarity: 'mythic',
+    category: 'weapon',
+    icon: 'singularity',
+    weight: 0.85,
+    maxStacks: 3,
+    tags: [
+      { label: 'GRAVITY WELL / 6TH', tone: 'special' },
+      { label: 'PULLS & CRUSHES', tone: 'pos' },
+    ],
+  },
+  {
+    id: 'blood_pact',
+    title: 'BLOOD PACT',
+    rarity: 'cursed',
+    category: 'cursed',
+    icon: 'blood_pact',
+    weight: 0.8,
+    maxStacks: 2,
+    tags: [
+      { label: '2.2× ULT · +40% ROF', tone: 'special' },
+      { label: '-30 MAX HP', tone: 'neg' },
+    ],
+  },
 ];
 
 export const CARD_BY_ID: Record<CardId, CardDef> = CARD_CATALOG.reduce(

@@ -638,6 +638,216 @@ export function generateAllTextures(scene: Phaser.Scene): void {
     scene.textures.addCanvas('vignette_tex', canvas);
   }
 
+  // 15. Enemy: Shieldbearer (heavy bot with glowing front shield arc facing +X)
+  {
+    const s = 68;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#252c38';
+    ctx.strokeStyle = '#0d1018';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(c - 18, c - 16, 28, 32, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffb020';
+    ctx.beginPath();
+    ctx.arc(c - 4, c, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Thick cyan-amber directional shield wall in front (+X)
+    ctx.strokeStyle = '#00e5ff';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(c - 2, c, 24, -Math.PI * 0.36, Math.PI * 0.36);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#d8fcff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(c - 2, c, 24, -Math.PI * 0.3, Math.PI * 0.3);
+    ctx.stroke();
+    scene.textures.addCanvas('enemy_shieldbearer', canvas);
+  }
+
+  // 16. Enemy: Splitter (triangular lime-cyan cluster pod)
+  {
+    const s = 54;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#1b2b30';
+    ctx.strokeStyle = '#4ef2b8';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const px = c + Math.cos(a) * 18;
+      const py = c + Math.sin(a) * 18;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // 3 glowing mini cores inside
+    ctx.fillStyle = '#4ef2b8';
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI * 2) / 3 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.arc(c + Math.cos(a) * 6, c + Math.sin(a) * 6, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    scene.textures.addCanvas('enemy_splitter', canvas);
+  }
+
+  // 17. Enemy: Kamikaze (spiked ticking bomb drone)
+  {
+    const s = 52;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#33151d';
+    ctx.strokeStyle = '#ff6a2b';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const r = i % 2 === 0 ? 18 : 11;
+      const px = c + Math.cos(a) * r;
+      const py = c + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffb020';
+    ctx.beginPath();
+    ctx.arc(c, c, 6, 0, Math.PI * 2);
+    ctx.fill();
+    scene.textures.addCanvas('enemy_kamikaze', canvas);
+  }
+
+  // 18. Enemy: Link Medic (support hex with glowing green cross)
+  {
+    const s = 54;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#182b27';
+    ctx.strokeStyle = '#38f2a6';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(c, c, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#38f2a6';
+    ctx.fillRect(c - 3, c - 9, 6, 18);
+    ctx.fillRect(c - 9, c - 3, 18, 6);
+    scene.textures.addCanvas('enemy_medic', canvas);
+  }
+
+  // 19. Golden Loot Drone (sleek amber bonus target)
+  {
+    const s = 56;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#382a10';
+    ctx.strokeStyle = '#ffd666';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(c + 20, c);
+    ctx.lineTo(c, c - 14);
+    ctx.lineTo(c - 18, c);
+    ctx.lineTo(c, c + 14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff3c4';
+    ctx.beginPath();
+    ctx.arc(c, c, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    scene.textures.addCanvas('loot_drone', canvas);
+  }
+
+  // 20. Explosive Fuel Cell (interactive arena barrel)
+  {
+    const s = 44;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#2d181e';
+    ctx.strokeStyle = '#ff5733';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(c, c, 15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffb020';
+    ctx.beginPath();
+    ctx.moveTo(c, c - 8);
+    ctx.lineTo(c + 7, c + 5);
+    ctx.lineTo(c - 7, c + 5);
+    ctx.closePath();
+    ctx.fill();
+    scene.textures.addCanvas('fuel_cell', canvas);
+  }
+
+  // 21. EMP Pylon (cyan shock pillar)
+  {
+    const s = 44;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#122633';
+    ctx.strokeStyle = '#00e5ff';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.roundRect(c - 13, c - 13, 26, 26, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#e0fbff';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(c + 2, c - 8);
+    ctx.lineTo(c - 5, c + 1);
+    ctx.lineTo(c + 1, c + 1);
+    ctx.lineTo(c - 2, c + 8);
+    ctx.stroke();
+    scene.textures.addCanvas('emp_pylon', canvas);
+  }
+
+  // 22. Orbital Plasma Saw Blade
+  {
+    const s = 40;
+    const c = s / 2;
+    const { canvas, ctx } = makeCanvas(s, s);
+    ctx.fillStyle = '#b54cff';
+    ctx.strokeStyle = '#f3d9ff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      const r = i % 2 === 0 ? 17 : 9;
+      const px = c + Math.cos(a) * r;
+      const py = c + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#0e121a';
+    ctx.beginPath();
+    ctx.arc(c, c, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    scene.textures.addCanvas('orbital_blade', canvas);
+  }
+
   // Suppress unused import hint if palette adjusted
   void PALETTE;
 }

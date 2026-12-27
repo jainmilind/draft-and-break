@@ -26,7 +26,49 @@ export type CardId =
   | 'glass_cannon'
   | 'double_trouble'
   | 'zero_brake'
-  | 'titan_bounty';
+  | 'titan_bounty'
+  | 'chain_arc'
+  | 'volatile_kills'
+  | 'ricochet'
+  | 'orbital_drone'
+  | 'split_shot'
+  | 'dash_nova'
+  | 'singularity'
+  | 'blood_pact';
+
+export type SynergyId = 'emp_detonation' | 'pinball_protocol' | 'storm_blades';
+
+export interface SynergyDef {
+  id: SynergyId;
+  title: string;
+  desc: string;
+  requires: [CardId, CardId];
+  colorHex: string;
+}
+
+export const SYNERGIES: SynergyDef[] = [
+  {
+    id: 'emp_detonation',
+    title: 'EMP DETONATION',
+    desc: 'EXPLOSIONS ARC LIGHTNING',
+    requires: ['chain_arc', 'volatile_kills'],
+    colorHex: '#00E5FF',
+  },
+  {
+    id: 'pinball_protocol',
+    title: 'PINBALL PROTOCOL',
+    desc: 'BOUNCES SPLIT BOLTS',
+    requires: ['ricochet', 'split_shot'],
+    colorHex: '#FFB020',
+  },
+  {
+    id: 'storm_blades',
+    title: 'STORM BLADES',
+    desc: 'DASH SUPERCHARGES SAWS',
+    requires: ['orbital_drone', 'dash_nova'],
+    colorHex: '#B54CFF',
+  },
+];
 
 export interface StatTag {
   label: string;
@@ -56,6 +98,8 @@ export interface WeaponDef {
   spreadRad: number;
   bulletRadius: number;
   pierce: number;
+  bounces?: number;
+  splashRadius?: number;
   knockback: number;
   muzzleKick: number;
   soundPitch: number;
@@ -169,6 +213,15 @@ export interface HudSnapshot {
   shield: number;
   maxShield: number;
   dashCharge: number; // 0..1
+  ultCharge: number; // 0..1
+  ultActive: boolean;
+  ultTimer: number;
+  grazeCount: number;
+  zoneProgress: number; // 0..1 when overcharge zone active, 0 otherwise
+  zoneActive: boolean;
+  activeSynergies: SynergyDef[];
+  bloodDealAvailable: boolean;
+  draftSkipShards: number;
   enemiesRemaining: number;
   enemiesTotal: number;
   bossName: string | null;
@@ -360,32 +413,34 @@ export const WEAPONS: WeaponDef[] = [
   },
   {
     tier: 3,
-    name: 'TRI-BREAKER',
+    name: 'DISC RIPPER',
     colorHex: '#FFB020',
     colorNum: 0xffb020,
     damage: 19,
-    fireRate: 5.6,
-    projectileSpeed: 860,
+    fireRate: 5.5,
+    projectileSpeed: 840,
     pellets: 3,
-    spreadRad: 0.17,
-    bulletRadius: 5,
+    spreadRad: 0.16,
+    bulletRadius: 5.5,
     pierce: 0,
+    bounces: 2,
     knockback: 90,
     muzzleKick: 2.8,
-    soundPitch: 0.92,
+    soundPitch: 0.96,
   },
   {
     tier: 4,
     name: 'VOID PLASMA',
     colorHex: '#B54CFF',
     colorNum: 0xb54cff,
-    damage: 31,
-    fireRate: 5.4,
-    projectileSpeed: 920,
+    damage: 34,
+    fireRate: 5.0,
+    projectileSpeed: 880,
     pellets: 2,
     spreadRad: 0.08,
-    bulletRadius: 6.5,
+    bulletRadius: 7,
     pierce: 1,
+    splashRadius: 68,
     knockback: 120,
     muzzleKick: 3.2,
     soundPitch: 0.68,
@@ -395,13 +450,15 @@ export const WEAPONS: WeaponDef[] = [
     name: 'NOVA OVERDRIVE',
     colorHex: '#B54CFF',
     colorNum: 0xb54cff,
-    damage: 28,
-    fireRate: 6.5,
+    damage: 29,
+    fireRate: 6.4,
     projectileSpeed: 980,
     pellets: 4,
     spreadRad: 0.22,
     bulletRadius: 6,
     pierce: 2,
+    bounces: 1,
+    splashRadius: 42,
     knockback: 135,
     muzzleKick: 3.6,
     soundPitch: 0.62,
