@@ -7,6 +7,7 @@ import { PersistenceManager } from './persistenceManager';
 import { RunStateManager } from './runStateManager';
 import { generateAllTextures } from './textureFactory';
 import {
+  AimSettings,
   CardDef,
   GamePhase,
   getHeatPhaseForWave,
@@ -135,6 +136,11 @@ export class VaultScene extends Phaser.Scene {
   private previousPhaseBeforePause: GamePhase = 'combat';
   private currentHeatId: HeatPhaseId = 'cold_boot';
   private kioskOpen = false;
+  private levelsOpen = false;
+  private aimSettingsOpen = false;
+  private reticleGfx!: Phaser.GameObjects.Graphics;
+  private lockedTarget: EnemyEntity | null = null;
+  private reticleSpin = 0;
 
   // Player state
   private px = 0;
@@ -262,6 +268,7 @@ export class VaultScene extends Phaser.Scene {
       .setBlendMode(Phaser.BlendModes.ADD)
       .setDepth(8);
     this.playerSprite = this.add.image(this.px, this.py, 'player_unit').setDepth(10);
+    this.reticleGfx = this.add.graphics().setDepth(28);
     this.refreshPlayerAura();
 
     // Subtle seamless camera backdrop vignette handled by CSS radial-gradient on #ui-root
@@ -349,7 +356,13 @@ export class VaultScene extends Phaser.Scene {
       });
       kb.on('keydown-P', () => this.togglePause());
       kb.on('keydown-ESC', () => {
-        if (this.kioskOpen) {
+        if (this.aimSettingsOpen) {
+          this.aimSettingsOpen = false;
+          this.emitHud();
+        } else if (this.levelsOpen) {
+          this.levelsOpen = false;
+          this.emitHud();
+        } else if (this.kioskOpen) {
           this.kioskOpen = false;
           this.emitHud();
         } else {
@@ -388,11 +401,22 @@ export class VaultScene extends Phaser.Scene {
   // --- Public UI API ---
 
   enterPrepOrStart(instantCombat = false): void {
+    this.startAtWave(1, instantCombat);
+  }
+
+  startAtWave(waveNum: number, instantCombat = true): void {
     vaultAudio.unlock();
     vaultAudio.playUiClick();
-    this.resetArenaEntities();
     const profile = this.persistence.getProfile();
+    const clampedWave = Math.max(1, Math.min(profile.maxUnlockedWave, Math.floor(waveNum)));
+    this.resetArenaEntities();
     this.runState.reset(profile);
+    if (clampedWave > 1) {
+      // Scale starting weapon tier cleanly so jumping straight into higher unlocked waves feels balanced!
+      this.runState.weaponTier = Math.min(5, Math.max(profile.upgrades.armorySeed, Math.floor((clampedWave - 1) / 2)));
+      this.runState.rerolls = Math.max(this.runState.rerolls, 2);
+      if (clampedWave >= 11) this.runState.isEndless = true;
+    }
     const stats = this.runState.computeStats(profile);
     this.maxHp = stats.maxHp;
     this.hp = stats.maxHp;
@@ -409,6 +433,9 @@ export class VaultScene extends Phaser.Scene {
     this.summary = null;
     this.draftChoices = [];
     this.kioskOpen = false;
+    this.levelsOpen = false;
+    this.aimSettingsOpen = false;
+    this.lockedTarget = null;
     this.leftStartPadInPrep = false;
     this.hellstormActive = false;
     this.hellstormElapsed = 0;
@@ -418,10 +445,10 @@ export class VaultScene extends Phaser.Scene {
     this.hellstormShardAccum = 0;
     this.arena.hideDraftBeacons();
     this.refreshPlayerAura();
-    this.applyHeatPhaseForWave(1);
+    this.applyHeatPhaseForWave(clampedWave);
 
     if (instantCombat) {
-      this.beginCombatWave(1);
+      this.beginCombatWave(clampedWave);
     } else {
       this.phase = 'prep';
       this.arena.setStartPadVisible(true);
@@ -524,6 +551,39 @@ export class VaultScene extends Phaser.Scene {
   toggleAutoFire(): void {
     const next = !this.persistence.getProfile().autoFire;
     this.persistence.setAutoFire(next);
+    this.showToast(next ? 'AUTO-AIM ENABLED' : 'MANUAL AIM ENABLED', next ? '#00E5FF' : '#FFB020', 1.4);
+    this.emitHud();
+  }
+
+  setAutoAimMode(enabled: boolean): void {
+    if (this.persistence.getProfile().autoFire === enabled) return;
+    this.persistence.setAutoFire(enabled);
+    this.showToast(enabled ? 'AUTO-AIM ENABLED' : 'MANUAL AIM ENABLED', enabled ? '#00E5FF' : '#FFB020', 1.3);
+    this.emitHud();
+  }
+
+  toggleLevels(open?: boolean): void {
+    vaultAudio.playUiClick();
+    this.levelsOpen = open === undefined ? !this.levelsOpen : open;
+    if (this.levelsOpen) {
+      this.kioskOpen = false;
+      this.aimSettingsOpen = false;
+    }
+    this.emitHud();
+  }
+
+  toggleAimSettings(open?: boolean): void {
+    vaultAudio.playUiClick();
+    this.aimSettingsOpen = open === undefined ? !this.aimSettingsOpen : open;
+    if (this.aimSettingsOpen) {
+      this.levelsOpen = false;
+      this.kioskOpen = false;
+    }
+    this.emitHud();
+  }
+
+  updateAimSettings(partial: Partial<AimSettings>): void {
+    this.persistence.updateAimSettings(partial);
     this.emitHud();
   }
 
@@ -1195,17 +1255,38 @@ export class VaultScene extends Phaser.Scene {
     this.px = res.x;
     this.py = res.y;
 
-    // Aiming
+    // Aiming (Auto-Aim with priority, range, LOS, lead prediction & smoothing vs Manual crosshair)
+    const aim = profile.aimSettings;
+    const useAutoAim = profile.autoFire && !this.pointerDown && !this.mobileInput.aimActive;
+    this.lockedTarget = null;
     if (this.isTouchDevice && this.mobileInput.aimActive) {
       this.playerAngle = Math.atan2(this.mobileInput.aimY, this.mobileInput.aimX);
-    } else if (profile.autoFire && !this.pointerDown && this.enemies.length > 0) {
-      const nearest = this.findNearestEnemy(this.px, this.py);
-      if (nearest) {
-        this.playerAngle = Math.atan2(nearest.y - this.py, nearest.x - this.px);
+    } else if (useAutoAim && this.enemies.length > 0) {
+      const target = this.findAutoAimTarget(this.px, this.py, aim.priority, aim.range);
+      if (target) {
+        this.lockedTarget = target;
+        let tx = target.x;
+        let ty = target.y;
+        if (aim.leadTargets) {
+          const w = this.runState.getWeapon();
+          const tHit = Math.min(0.45, Math.hypot(tx - this.px, ty - this.py) / Math.max(200, w.projectileSpeed));
+          tx += target.vx * tHit * 0.72;
+          ty += target.vy * tHit * 0.72;
+        }
+        const desiredAngle = Math.atan2(ty - this.py, tx - this.px);
+        if (aim.smoothing >= 0.96) {
+          this.playerAngle = desiredAngle;
+        } else {
+          // Smooth angular turn scaled by user's sensitivity slider (0.2 = silky, 1.0 = instant snap)
+          const turnSpeed = (4 + aim.smoothing * 22) * dt;
+          this.playerAngle = Phaser.Math.Angle.RotateTo(this.playerAngle, desiredAngle, turnSpeed);
+        }
       }
     } else {
       this.playerAngle = Math.atan2(this.pointerWorld.y - this.py, this.pointerWorld.x - this.px);
     }
+
+    this.drawAimReticle(dt, useAutoAim, aim.showReticle, aim.range);
 
     this.playerSprite.setPosition(this.px, this.py).setRotation(this.playerAngle);
     this.playerSprite.setAlpha(this.invulnTimer > 0 && Math.floor(this.invulnTimer * 18) % 2 === 0 ? 0.52 : 1);
@@ -1213,6 +1294,52 @@ export class VaultScene extends Phaser.Scene {
     this.playerAura.setPosition(this.px, this.py);
     const w = this.runState.getWeapon();
     this.playerGlow.setTint(w.colorNum);
+  }
+
+  private drawAimReticle(dt: number, isAuto: boolean, showReticle: boolean, range: number): void {
+    this.reticleGfx.clear();
+    if (!showReticle || (this.phase !== 'combat' && this.phase !== 'prep')) return;
+    this.reticleSpin += dt * 2.4;
+
+    if (isAuto) {
+      if (this.aimSettingsOpen && this.phase === 'combat') {
+        // Preview range ring while adjusting range slider!
+        this.reticleGfx.lineStyle(1.5, PALETTE.cyan, 0.25);
+        this.reticleGfx.strokeCircle(this.px, this.py, range);
+      }
+      const t = this.lockedTarget;
+      if (!t) return;
+      // Subtle cyan lock line & rotating corner brackets on locked enemy
+      this.reticleGfx.lineStyle(1.2, PALETTE.cyan, 0.22);
+      this.reticleGfx.beginPath();
+      this.reticleGfx.moveTo(this.px + Math.cos(this.playerAngle) * 26, this.py + Math.sin(this.playerAngle) * 26);
+      this.reticleGfx.lineTo(t.x, t.y);
+      this.reticleGfx.strokePath();
+
+      const rr = t.radius + 9 + Math.sin(this.reticleSpin * 2) * 2;
+      this.reticleGfx.lineStyle(2.2, PALETTE.cyan, 0.9);
+      for (let i = 0; i < 4; i++) {
+        const a = this.reticleSpin * 0.6 + (i * Math.PI) / 2;
+        this.reticleGfx.beginPath();
+        this.reticleGfx.arc(t.x, t.y, rr, a - 0.34, a + 0.34);
+        this.reticleGfx.strokePath();
+      }
+    } else if (!this.isTouchDevice) {
+      // Crisp Amber precision manual crosshair at mouse position
+      const mx = this.pointerWorld.x;
+      const my = this.pointerWorld.y;
+      this.reticleGfx.lineStyle(2, PALETTE.amber, 0.92);
+      this.reticleGfx.strokeCircle(mx, my, 9);
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        this.reticleGfx.beginPath();
+        this.reticleGfx.moveTo(mx + Math.cos(a) * 12, my + Math.sin(a) * 12);
+        this.reticleGfx.lineTo(mx + Math.cos(a) * 18, my + Math.sin(a) * 18);
+        this.reticleGfx.strokePath();
+      }
+      this.reticleGfx.fillStyle(PALETTE.amber, 1);
+      this.reticleGfx.fillCircle(mx, my, 2);
+    }
   }
 
   private tryDash(): void {
@@ -1258,7 +1385,7 @@ export class VaultScene extends Phaser.Scene {
     const shouldFire =
       this.pointerDown ||
       this.mobileInput.fireHeld ||
-      (profile.autoFire && this.enemies.length > 0);
+      (profile.autoFire && this.lockedTarget !== null);
     if (!shouldFire || this.fireCooldown > 0) return;
 
     const stats = this.runState.computeStats(profile);
@@ -1900,13 +2027,19 @@ export class VaultScene extends Phaser.Scene {
     this.slowMoTimer = 0.36;
     vaultAudio.playWaveClear();
     this.clearEnemyBullets();
+    const unlockedNew = this.persistence.unlockNextWave(this.runState.wave);
 
     const stats = this.runState.computeStats(this.persistence.getProfile());
     this.shield = Math.min(this.maxShield, this.shield + stats.waveClearShield);
     this.hp = Math.min(this.maxHp, this.hp + 15);
 
     this.spawnShockwave(0, 0, PALETTE.cyan, 40, 560, 0.72);
-    this.showToast(`WAVE ${this.runState.wave} CLEARED`, '#00E5FF', 1.4);
+    const nextWave = Math.min(11, this.runState.wave + 1);
+    this.showToast(
+      unlockedNew ? `WAVE ${this.runState.wave} CLEARED · W${nextWave} UNLOCKED` : `WAVE ${this.runState.wave} CLEARED`,
+      unlockedNew ? '#FFB020' : '#00E5FF',
+      1.7,
+    );
     this.emitHud();
   }
 
@@ -2021,19 +2154,35 @@ export class VaultScene extends Phaser.Scene {
     return true;
   }
 
-  private findNearestEnemy(x: number, y: number): EnemyEntity | null {
+  private findAutoAimTarget(
+    x: number,
+    y: number,
+    priority: 'closest' | 'lowest_hp' | 'strongest',
+    maxRange: number,
+  ): EnemyEntity | null {
+    const score = (e: EnemyEntity, d: number): number => {
+      if (priority === 'lowest_hp') return e.hp * 10 + d * 0.25;
+      if (priority === 'strongest') {
+        const bossBonus = e.kind === 'mirror' || e.kind === 'boss' ? -1_000_000 : e.kind === 'miniboss' ? -500_000 : 0;
+        return bossBonus - e.maxHp * 10 + d * 0.1;
+      }
+      return d;
+    };
+
     let bestVisible: EnemyEntity | null = null;
-    let bestVisibleD = Infinity;
+    let bestVisibleScore = Infinity;
     let bestAny: EnemyEntity | null = null;
-    let bestAnyD = Infinity;
+    let bestAnyScore = Infinity;
     for (const e of this.enemies) {
       const d = Math.hypot(e.x - x, e.y - y);
-      if (d < bestAnyD) {
-        bestAnyD = d;
+      if (d > maxRange) continue;
+      const sc = score(e, d);
+      if (sc < bestAnyScore) {
+        bestAnyScore = sc;
         bestAny = e;
       }
-      if (d < bestVisibleD && this.hasLineOfSight(x, y, e.x, e.y)) {
-        bestVisibleD = d;
+      if (sc < bestVisibleScore && this.hasLineOfSight(x, y, e.x, e.y)) {
+        bestVisibleScore = sc;
         bestVisible = e;
       }
     }
@@ -2158,6 +2307,8 @@ export class VaultScene extends Phaser.Scene {
       toastColor: this.toastColor,
       summary: this.summary,
       kioskOpen: this.kioskOpen,
+      levelsOpen: this.levelsOpen,
+      aimSettingsOpen: this.aimSettingsOpen,
     });
   }
 }

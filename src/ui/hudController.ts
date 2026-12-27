@@ -1,4 +1,4 @@
-import { CardId, HudSnapshot, RARITY_COLORS, UPGRADE_DEFS, UpgradeKey } from '../game/types';
+import { AimPriority, CardId, getHeatPhaseForWave, HudSnapshot, RARITY_COLORS, UPGRADE_DEFS, UpgradeKey } from '../game/types';
 import type { VaultScene } from '../game/VaultScene';
 
 const CARD_SVGS: Record<CardId, string> = {
@@ -45,9 +45,12 @@ export class HudController {
   private lastDraftKey = '';
   private lastKioskKey = '';
   private lastSummaryKey = '';
+  private lastTitleKey = '';
+  private lastUtilityKey = '';
 
   private combatHud!: HTMLElement;
   private overlayLayer!: HTMLElement;
+  private utilityLayer!: HTMLElement;
   private toastEl!: HTMLElement;
   private mobileEl!: HTMLElement;
 
@@ -56,13 +59,18 @@ export class HudController {
     this.scene = scene;
     this.root.innerHTML = `
       <div class="hud-top-actions" id="top-actions">
-        <button class="icon-btn" id="btn-autofire" title="Auto-Fire">AUTO</button>
+        <div class="aim-mode-switch" id="aim-mode-switch" role="group" aria-label="Aim mode">
+          <button class="aim-seg" id="btn-mode-auto" title="Auto-Aim">AUTO</button>
+          <button class="aim-seg" id="btn-mode-man" title="Manual Aim">MANUAL</button>
+        </div>
+        <button class="icon-btn" id="btn-aim-cfg" title="Auto-Aim Settings">⚙</button>
         <button class="icon-btn" id="btn-mute" title="Audio">SFX</button>
         <button class="icon-btn" id="btn-pause" title="Pause">II</button>
       </div>
       <div class="combat-hud" id="combat-hud"></div>
       <div class="vault-toast" id="vault-toast"></div>
       <div class="overlay-layer" id="overlay-layer"></div>
+      <div class="utility-layer" id="utility-layer"></div>
       <div class="mobile-controls" id="mobile-controls">
         <div class="joy-zone joy-left" id="joy-move">
           <div class="joy-base"><div class="joy-knob" id="joy-move-knob"></div></div>
@@ -76,10 +84,13 @@ export class HudController {
 
     this.combatHud = this.root.querySelector('#combat-hud')!;
     this.overlayLayer = this.root.querySelector('#overlay-layer')!;
+    this.utilityLayer = this.root.querySelector('#utility-layer')!;
     this.toastEl = this.root.querySelector('#vault-toast')!;
     this.mobileEl = this.root.querySelector('#mobile-controls')!;
 
-    this.root.querySelector('#btn-autofire')!.addEventListener('click', () => this.scene.toggleAutoFire());
+    this.root.querySelector('#btn-mode-auto')!.addEventListener('click', () => this.scene.setAutoAimMode(true));
+    this.root.querySelector('#btn-mode-man')!.addEventListener('click', () => this.scene.setAutoAimMode(false));
+    this.root.querySelector('#btn-aim-cfg')!.addEventListener('click', () => this.scene.toggleAimSettings());
     this.root.querySelector('#btn-mute')!.addEventListener('click', () => this.scene.toggleMute());
     this.root.querySelector('#btn-pause')!.addEventListener('click', () => this.scene.togglePause());
 
@@ -144,15 +155,31 @@ export class HudController {
   }
 
   render(s: HudSnapshot): void {
-    // Top-right toggle states
-    const autoBtn = this.root.querySelector('#btn-autofire') as HTMLButtonElement;
+    // Top-right highlighted segmented AUTO / MANUAL toggle + settings gear
+    const autoSeg = this.root.querySelector('#btn-mode-auto') as HTMLButtonElement;
+    const manSeg = this.root.querySelector('#btn-mode-man') as HTMLButtonElement;
+    const cfgBtn = this.root.querySelector('#btn-aim-cfg') as HTMLButtonElement;
     const muteBtn = this.root.querySelector('#btn-mute') as HTMLButtonElement;
     const pauseBtn = this.root.querySelector('#btn-pause') as HTMLButtonElement;
-    autoBtn.classList.toggle('is-on', s.autoFire);
-    autoBtn.textContent = s.autoFire ? 'AUTO' : 'MAN';
+    autoSeg.classList.toggle('is-active-auto', s.autoFire);
+    manSeg.classList.toggle('is-active-manual', !s.autoFire);
+    cfgBtn.classList.toggle('is-on', s.aimSettingsOpen);
     muteBtn.classList.toggle('is-muted', s.muted);
     muteBtn.textContent = s.muted ? 'MUTE' : 'SFX';
     pauseBtn.style.display = s.phase === 'combat' || s.phase === 'prep' || s.phase === 'paused' ? 'inline-flex' : 'none';
+
+    // Lightweight separate utility layer for Level Selector & Auto-Aim Settings (never steals slider focus!)
+    const utilKey = `${s.levelsOpen}|${s.aimSettingsOpen}|${s.profile.maxUnlockedWave}|${s.autoFire}|${s.profile.aimSettings.priority}|${s.profile.aimSettings.leadTargets}|${s.profile.aimSettings.showReticle}`;
+    if (utilKey !== this.lastUtilityKey) {
+      this.lastUtilityKey = utilKey;
+      this.renderUtilityLayer(s);
+    } else if (s.aimSettingsOpen) {
+      // Keep numeric labels synced smoothly during drag
+      const rangeVal = this.utilityLayer.querySelector('#val-aim-range');
+      const sensVal = this.utilityLayer.querySelector('#val-aim-sens');
+      if (rangeVal) rangeVal.textContent = `${s.profile.aimSettings.range}px`;
+      if (sensVal) sensVal.textContent = `${Math.round(s.profile.aimSettings.smoothing * 100)}%`;
+    }
 
     // Toast
     if (s.toastText) {
@@ -304,12 +331,14 @@ export class HudController {
     }
 
     // Re-render modal overlay only when phase or key state changes (prevents DOM button flicker!)
+    const titleKey = s.phase === 'title' ? `${s.shardsBanked}|${s.profile.maxUnlockedWave}|${s.profile.highestWave}` : '';
     const draftKey = s.phase === 'draft' ? `${s.rerolls}|${s.draftAdRerollUsed}|${s.draftChoices.map((c) => c.id).join(',')}` : '';
     const kioskKey = s.phase === 'prep' ? `${s.kioskOpen}|${s.shardsBanked}|${Object.values(s.profile.upgrades).join(',')}` : '';
     const summaryKey = s.phase === 'gameover' && s.summary ? `${s.summary.waveReached}|${s.summary.canRevive}|${s.summary.isVictoryAscend}` : '';
 
     if (
       s.phase === this.lastPhase &&
+      titleKey === this.lastTitleKey &&
       draftKey === this.lastDraftKey &&
       kioskKey === this.lastKioskKey &&
       summaryKey === this.lastSummaryKey
@@ -317,6 +346,7 @@ export class HudController {
       return;
     }
     this.lastPhase = s.phase;
+    this.lastTitleKey = titleKey;
     this.lastDraftKey = draftKey;
     this.lastKioskKey = kioskKey;
     this.lastSummaryKey = summaryKey;
@@ -326,9 +356,10 @@ export class HudController {
         <div class="title-screen">
           <div class="eyebrow">OVERCLOCKED TEST VAULT</div>
           <h1 class="game-title">DRAFT <span>&amp;</span> BREAK</h1>
-          <p class="title-sub">Quick-run wave shooter made for lobby queues. Draft broken synergies &amp; fracture the Core Warden.</p>
+          <p class="title-sub">Quick-run wave shooter made for lobby queues. Draft broken synergies &amp; fracture your Mirror Self.</p>
           <div class="title-actions">
             <button class="btn-primary" id="btn-play-now">PLAY</button>
+            <button class="btn-secondary" id="btn-open-levels">LEVELS (${s.profile.maxUnlockedWave}/11)</button>
             <button class="btn-secondary" id="btn-enter-hub">VAULT HUB (${s.shardsBanked} ◆)</button>
           </div>
           ${
@@ -336,11 +367,12 @@ export class HudController {
               ? `<div class="title-meta">BEST WAVE <b>${s.profile.highestWave}</b>${
                   s.profile.fastestWave10Sec ? ` · FASTEST W10 <b>${fmtTime(s.profile.fastestWave10Sec)}</b>` : ''
                 }</div>`
-              : `<div class="title-controls">WASD Move · Mouse Aim · Space Dash · Pick 1-of-3 Cards</div>`
+              : `<div class="title-controls">WASD Move · Space Dash · Auto/Manual Aim [Top-Right]</div>`
           }
         </div>
       `;
       this.overlayLayer.querySelector('#btn-play-now')!.addEventListener('click', () => this.scene.enterPrepOrStart(true));
+      this.overlayLayer.querySelector('#btn-open-levels')!.addEventListener('click', () => this.scene.toggleLevels(true));
       this.overlayLayer.querySelector('#btn-enter-hub')!.addEventListener('click', () => this.scene.enterPrepOrStart(false));
       return;
     }
@@ -367,6 +399,7 @@ export class HudController {
       this.overlayLayer.innerHTML = `
         <div class="prep-bar">
           <button class="btn-secondary" id="btn-toggle-kiosk">${s.kioskOpen ? 'CLOSE KIOSK' : 'UPGRADES'}</button>
+          <button class="btn-secondary" id="btn-prep-levels">LEVELS (${s.profile.maxUnlockedWave}/11)</button>
           <button class="btn-primary" id="btn-start-wave">START WAVE 1</button>
         </div>
         ${
@@ -385,6 +418,7 @@ export class HudController {
         }
       `;
       this.overlayLayer.querySelector('#btn-toggle-kiosk')!.addEventListener('click', () => this.scene.toggleKiosk());
+      this.overlayLayer.querySelector('#btn-prep-levels')!.addEventListener('click', () => this.scene.toggleLevels(true));
       this.overlayLayer.querySelector('#btn-start-wave')!.addEventListener('click', () => this.scene.startRunFromPrep());
       this.overlayLayer.querySelectorAll('.kiosk-buy').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -510,5 +544,144 @@ export class HudController {
     }
 
     this.overlayLayer.innerHTML = '';
+  }
+
+  private renderUtilityLayer(s: HudSnapshot): void {
+    if (s.aimSettingsOpen) {
+      const a = s.profile.aimSettings;
+      const priorities: Array<{ id: AimPriority; label: string }> = [
+        { id: 'closest', label: 'CLOSEST' },
+        { id: 'lowest_hp', label: 'LOWEST HP' },
+        { id: 'strongest', label: 'BOSS / STRONG' },
+      ];
+      const prioHtml = priorities
+        .map(
+          (p) =>
+            `<button class="chip-btn ${a.priority === p.id ? 'is-selected' : ''}" data-prio="${p.id}">${p.label}</button>`,
+        )
+        .join('');
+
+      this.utilityLayer.innerHTML = `
+        <div class="settings-panel">
+          <div class="settings-head">
+            <div>
+              <div class="eyebrow">TARGETING SYSTEM</div>
+              <h3>AIM SETTINGS</h3>
+            </div>
+            <button class="icon-btn" id="btn-close-aim">✕</button>
+          </div>
+
+          <div class="setting-row">
+            <span class="setting-lbl">AIM MODE</span>
+            <div class="chip-row">
+              <button class="chip-btn ${s.autoFire ? 'is-selected' : ''}" id="cfg-mode-auto">AUTO-AIM</button>
+              <button class="chip-btn is-amber-sel ${!s.autoFire ? 'is-selected' : ''}" id="cfg-mode-man">MANUAL</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <span class="setting-lbl">TARGET PRIORITY</span>
+            <div class="chip-row">${prioHtml}</div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-slider-head">
+              <span class="setting-lbl">AUTO-AIM RANGE</span>
+              <b id="val-aim-range">${a.range}px</b>
+            </div>
+            <input type="range" class="vault-slider" id="inp-aim-range" min="260" max="900" step="20" value="${a.range}" />
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-slider-head">
+              <span class="setting-lbl">AIM SENSITIVITY / SNAP</span>
+              <b id="val-aim-sens">${Math.round(a.smoothing * 100)}%</b>
+            </div>
+            <input type="range" class="vault-slider" id="inp-aim-sens" min="20" max="100" step="5" value="${Math.round(a.smoothing * 100)}" />
+          </div>
+
+          <div class="setting-row-inline">
+            <button class="toggle-chip ${a.leadTargets ? 'is-on' : ''}" id="cfg-lead">
+              LEAD TARGETS: <b>${a.leadTargets ? 'ON' : 'OFF'}</b>
+            </button>
+            <button class="toggle-chip ${a.showReticle ? 'is-on' : ''}" id="cfg-reticle">
+              LOCK RETICLE: <b>${a.showReticle ? 'ON' : 'OFF'}</b>
+            </button>
+          </div>
+        </div>
+      `;
+
+      this.utilityLayer.querySelector('#btn-close-aim')!.addEventListener('click', () => this.scene.toggleAimSettings(false));
+      this.utilityLayer.querySelector('#cfg-mode-auto')!.addEventListener('click', () => this.scene.setAutoAimMode(true));
+      this.utilityLayer.querySelector('#cfg-mode-man')!.addEventListener('click', () => this.scene.setAutoAimMode(false));
+      this.utilityLayer.querySelectorAll('[data-prio]').forEach((el) => {
+        el.addEventListener('click', () => {
+          this.scene.updateAimSettings({ priority: (el as HTMLElement).dataset.prio as AimPriority });
+        });
+      });
+      this.utilityLayer.querySelector('#inp-aim-range')!.addEventListener('input', (e) => {
+        const val = Number((e.target as HTMLInputElement).value);
+        this.scene.updateAimSettings({ range: val });
+      });
+      this.utilityLayer.querySelector('#inp-aim-sens')!.addEventListener('input', (e) => {
+        const val = Number((e.target as HTMLInputElement).value) / 100;
+        this.scene.updateAimSettings({ smoothing: val });
+      });
+      this.utilityLayer.querySelector('#cfg-lead')!.addEventListener('click', () => {
+        this.scene.updateAimSettings({ leadTargets: !a.leadTargets });
+      });
+      this.utilityLayer.querySelector('#cfg-reticle')!.addEventListener('click', () => {
+        this.scene.updateAimSettings({ showReticle: !a.showReticle });
+      });
+      return;
+    }
+
+    if (s.levelsOpen) {
+      const labels: Record<number, string> = {
+        3: 'ENFORCER',
+        6: 'RAVAGER',
+        9: 'CORE WARDEN',
+        10: 'MIRROR SELF',
+        11: 'HELLSTORM',
+      };
+      const tiles = Array.from({ length: 11 }, (_, idx) => {
+        const w = idx + 1;
+        const unlocked = w <= s.profile.maxUnlockedWave;
+        const hp = getHeatPhaseForWave(w);
+        const tag = labels[w] ?? hp.label;
+        return `
+          <button class="level-tile ${unlocked ? '' : 'is-locked'} ${w >= 10 ? 'is-boss' : ''}" data-wave="${w}" style="--lc:${hp.accentHex}" ${unlocked ? '' : 'disabled'}>
+            <span class="lvl-num">${w < 10 ? `0${w}` : w}</span>
+            <span class="lvl-tag">${unlocked ? tag : 'LOCKED'}</span>
+            ${unlocked ? '' : '<span class="lvl-lock">🔒</span>'}
+          </button>
+        `;
+      }).join('');
+
+      this.utilityLayer.innerHTML = `
+        <div class="levels-modal">
+          <div class="settings-head">
+            <div>
+              <div class="eyebrow">SECTOR DEPLOYMENT · ${s.profile.maxUnlockedWave}/11 UNLOCKED</div>
+              <h3>SELECT WAVE</h3>
+            </div>
+            <button class="icon-btn" id="btn-close-levels">✕</button>
+          </div>
+          <p class="levels-sub">Clear a wave to unlock the next. Higher waves drop you in with matched weapon tiers.</p>
+          <div class="levels-grid">${tiles}</div>
+        </div>
+      `;
+
+      this.utilityLayer.querySelector('#btn-close-levels')!.addEventListener('click', () => this.scene.toggleLevels(false));
+      this.utilityLayer.querySelectorAll('.level-tile').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const w = Number((btn as HTMLElement).dataset.wave);
+          this.scene.startAtWave(w, true);
+        });
+      });
+      return;
+    }
+
+    this.utilityLayer.innerHTML = '';
   }
 }

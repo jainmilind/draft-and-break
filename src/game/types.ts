@@ -88,10 +88,29 @@ export type UpgradeKey =
   | 'mythicTuning'
   | 'shardSiphon';
 
+export type AimPriority = 'closest' | 'lowest_hp' | 'strongest';
+
+export interface AimSettings {
+  priority: AimPriority;
+  range: number; // 260..900 px
+  smoothing: number; // 0.2 (smooth) .. 1.0 (instant snap)
+  leadTargets: boolean;
+  showReticle: boolean;
+}
+
+export const DEFAULT_AIM_SETTINGS: AimSettings = {
+  priority: 'closest',
+  range: 720,
+  smoothing: 0.78,
+  leadTargets: true,
+  showReticle: true,
+};
+
 export interface PlayerProfile {
   version: number;
   coreShards: number;
   highestWave: number;
+  maxUnlockedWave: number; // 1..11
   fastestWave10Sec: number | null;
   totalRuns: number;
   totalKills: number;
@@ -100,6 +119,7 @@ export interface PlayerProfile {
   bestAuraTier: number; // 0 none, 1 cyan (W10), 2 amber (W13), 3 violet (W16)
   muted: boolean;
   autoFire: boolean;
+  aimSettings: AimSettings;
 }
 
 export interface UpgradeDef {
@@ -177,6 +197,8 @@ export interface HudSnapshot {
   toastColor: string;
   summary: RunSummary | null;
   kioskOpen: boolean;
+  levelsOpen: boolean;
+  aimSettingsOpen: boolean;
 }
 
 export const PALETTE = {

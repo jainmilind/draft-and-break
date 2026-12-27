@@ -919,6 +919,236 @@ button:disabled {
   flex-wrap: wrap;
 }
 
+/* Highlighted segmented Auto / Manual aim pill */
+.aim-mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(16, 20, 30, 0.88);
+  border: 1px solid rgba(75, 85, 104, 0.65);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
+
+.aim-seg {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.aim-seg.is-active-auto {
+  background: var(--cyan);
+  color: #071018;
+  box-shadow: 0 0 14px rgba(0, 229, 255, 0.55);
+}
+
+.aim-seg.is-active-manual {
+  background: var(--amber);
+  color: #161006;
+  box-shadow: 0 0 14px rgba(255, 176, 32, 0.55);
+}
+
+/* Utility layer for Aim Settings & Level Selector */
+.utility-layer {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 38;
+}
+
+.settings-panel,
+.levels-modal {
+  pointer-events: auto;
+  width: min(470px, 94vw);
+  padding: 22px;
+  border-radius: 14px;
+  background: rgba(15, 19, 29, 0.94);
+  border: 1px solid rgba(0, 229, 255, 0.45);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 26px 68px rgba(0, 0, 0, 0.72);
+}
+
+.levels-modal {
+  width: min(560px, 94vw);
+  border-color: rgba(255, 176, 32, 0.5);
+}
+
+.settings-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.settings-head h3 {
+  font-family: var(--font-display);
+  font-size: 20px;
+  letter-spacing: 0.08em;
+}
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 13px;
+}
+
+.setting-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.setting-slider-head b {
+  font-family: var(--font-display);
+  font-size: 12px;
+  color: var(--cyan);
+}
+
+.setting-lbl {
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text-dim);
+}
+
+.chip-row {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.chip-btn {
+  flex: 1;
+  min-width: 84px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(30, 36, 48, 0.92);
+  border: 1px solid rgba(75, 85, 104, 0.65);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+}
+
+.chip-btn.is-selected {
+  background: rgba(0, 229, 255, 0.18);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.chip-btn.is-amber-sel.is-selected {
+  background: rgba(255, 176, 32, 0.2);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.vault-slider {
+  width: 100%;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.setting-row-inline {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.toggle-chip {
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: rgba(30, 36, 48, 0.92);
+  border: 1px solid rgba(75, 85, 104, 0.65);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.toggle-chip.is-on {
+  border-color: var(--cyan);
+  color: var(--cyan);
+  background: rgba(0, 229, 255, 0.12);
+}
+
+.levels-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 14px;
+}
+
+.levels-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 9px;
+}
+
+.level-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 13px 8px;
+  border-radius: 10px;
+  background: rgba(22, 27, 39, 0.92);
+  border: 1.5px solid var(--lc, var(--cyan));
+  color: var(--text-main);
+}
+
+.level-tile:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--lc) 36%, transparent);
+}
+
+.level-tile.is-boss:not(.is-locked) {
+  background: linear-gradient(160deg, rgba(38, 16, 36, 0.94), rgba(18, 22, 32, 0.95));
+}
+
+.level-tile.is-locked {
+  border-color: rgba(75, 85, 104, 0.45);
+  color: var(--text-dim);
+  opacity: 0.48;
+}
+
+.lvl-num {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--lc, var(--cyan));
+}
+
+.level-tile.is-locked .lvl-num {
+  color: var(--text-dim);
+}
+
+.lvl-tag {
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.lvl-lock {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  font-size: 10px;
+}
+
 /* Mobile touch controls */
 .mobile-controls {
   display: none;

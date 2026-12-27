@@ -1,4 +1,4 @@
-import { PlayerProfile, UPGRADE_DEFS, UpgradeKey } from './types';
+import { AimPriority, AimSettings, DEFAULT_AIM_SETTINGS, PlayerProfile, UPGRADE_DEFS, UpgradeKey } from './types';
 import { crazyGames } from './crazygames';
 
 const STORAGE_KEY = 'draft_and_break_profile_v1';
@@ -8,6 +8,7 @@ export function createDefaultProfile(): PlayerProfile {
     version: 1,
     coreShards: 0,
     highestWave: 0,
+    maxUnlockedWave: 1,
     fastestWave10Sec: null,
     totalRuns: 0,
     totalKills: 0,
@@ -22,6 +23,29 @@ export function createDefaultProfile(): PlayerProfile {
     bestAuraTier: 0,
     muted: false,
     autoFire: true,
+    aimSettings: { ...DEFAULT_AIM_SETTINGS },
+  };
+}
+
+function sanitizeAimSettings(raw: unknown): AimSettings {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_AIM_SETTINGS };
+  const obj = raw as Partial<AimSettings>;
+  const priority: AimPriority =
+    obj.priority === 'lowest_hp' || obj.priority === 'strongest' || obj.priority === 'closest'
+      ? obj.priority
+      : 'closest';
+  return {
+    priority,
+    range:
+      typeof obj.range === 'number' && Number.isFinite(obj.range)
+        ? Math.max(260, Math.min(900, Math.round(obj.range)))
+        : DEFAULT_AIM_SETTINGS.range,
+    smoothing:
+      typeof obj.smoothing === 'number' && Number.isFinite(obj.smoothing)
+        ? Math.max(0.2, Math.min(1.0, obj.smoothing))
+        : DEFAULT_AIM_SETTINGS.smoothing,
+    leadTargets: obj.leadTargets === undefined ? DEFAULT_AIM_SETTINGS.leadTargets : Boolean(obj.leadTargets),
+    showReticle: obj.showReticle === undefined ? DEFAULT_AIM_SETTINGS.showReticle : Boolean(obj.showReticle),
   };
 }
 
@@ -29,10 +53,16 @@ function sanitizeProfile(raw: unknown): PlayerProfile {
   const base = createDefaultProfile();
   if (!raw || typeof raw !== 'object') return base;
   const obj = raw as Partial<PlayerProfile>;
+  const highestWave = typeof obj.highestWave === 'number' ? Math.max(0, Math.floor(obj.highestWave)) : 0;
+  const rawUnlocked =
+    typeof obj.maxUnlockedWave === 'number' && Number.isFinite(obj.maxUnlockedWave)
+      ? Math.floor(obj.maxUnlockedWave)
+      : Math.max(1, highestWave);
   return {
     version: 1,
     coreShards: typeof obj.coreShards === 'number' && Number.isFinite(obj.coreShards) ? Math.max(0, Math.floor(obj.coreShards)) : 0,
-    highestWave: typeof obj.highestWave === 'number' ? Math.max(0, Math.floor(obj.highestWave)) : 0,
+    highestWave,
+    maxUnlockedWave: Math.max(1, Math.min(11, rawUnlocked)),
     fastestWave10Sec: typeof obj.fastestWave10Sec === 'number' && obj.fastestWave10Sec > 0 ? obj.fastestWave10Sec : null,
     totalRuns: typeof obj.totalRuns === 'number' ? Math.max(0, Math.floor(obj.totalRuns)) : 0,
     totalKills: typeof obj.totalKills === 'number' ? Math.max(0, Math.floor(obj.totalKills)) : 0,
@@ -47,6 +77,7 @@ function sanitizeProfile(raw: unknown): PlayerProfile {
     bestAuraTier: typeof obj.bestAuraTier === 'number' ? Math.max(0, Math.min(3, Math.floor(obj.bestAuraTier))) : 0,
     muted: Boolean(obj.muted),
     autoFire: obj.autoFire === undefined ? true : Boolean(obj.autoFire),
+    aimSettings: sanitizeAimSettings(obj.aimSettings),
   };
 }
 
@@ -107,6 +138,7 @@ export class PersistenceManager {
     return {
       ...this.profile,
       upgrades: { ...this.profile.upgrades },
+      aimSettings: { ...this.profile.aimSettings },
     };
   }
 
@@ -187,6 +219,28 @@ export class PersistenceManager {
 
   setAutoFire(autoFire: boolean): void {
     this.profile = { ...this.profile, autoFire };
+    this.save();
+  }
+
+  unlockNextWave(clearedWave: number): boolean {
+    const target = Math.max(1, Math.min(11, clearedWave + 1));
+    if (target <= this.profile.maxUnlockedWave) return false;
+    this.profile = {
+      ...this.profile,
+      maxUnlockedWave: target,
+    };
+    this.save();
+    return true;
+  }
+
+  updateAimSettings(partial: Partial<AimSettings>): void {
+    this.profile = {
+      ...this.profile,
+      aimSettings: sanitizeAimSettings({
+        ...this.profile.aimSettings,
+        ...partial,
+      }),
+    };
     this.save();
   }
 }
