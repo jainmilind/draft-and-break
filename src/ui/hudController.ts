@@ -16,6 +16,22 @@ const CARD_SVGS: Record<CardId, string> = {
   titan_bounty: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l4 4 5-7 5 7 4-4-2 12H5L3 7z"/></svg>`,
 };
 
+const METRIC_SVGS = {
+  dmg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>`,
+  dps: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c1.5 4 5 5.5 5 10a5 5 0 1 1-10 0c0-2.5 1.5-4.5 2.5-5.5.3 1.5 1 2.2 1.8 2.5C11.1 6.2 11.4 4 12 2z"/></svg>`,
+  rof: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>`,
+  spd: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h12"/><path d="M11 7l5 5-5 5"/><path d="M17 6l4 6-4 6"/></svg>`,
+  dash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2.5"/></svg>`,
+  shard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 20 9 12 22 4 9 12 2"/></svg>`,
+  kills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="10" r="6"/><path d="M9 19h6"/><path d="M10 15v4M14 15v4"/><circle cx="10" cy="10" r="1" fill="currentColor"/><circle cx="14" cy="10" r="1" fill="currentColor"/></svg>`,
+  pierce: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/><path d="M9 6l2 6-2 6"/></svg>`,
+};
+
+function fmtCompact(n: number): string {
+  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
+  return n.toLocaleString('en-US');
+}
+
 function fmtTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
@@ -172,12 +188,21 @@ export class HudController {
         : '';
 
       const activeBadges = s.activeCards
-        .slice(0, 6)
-        .map(
-          ({ card, stacks }) =>
-            `<span class="mini-card-dot" style="--rc:${RARITY_COLORS[card.rarity].hex}" title="${card.title}">${stacks > 1 ? `×${stacks}` : ''}${CARD_SVGS[card.icon]}</span>`,
-        )
+        .map(({ card, stacks }) => {
+          const tip = `${card.title}: ${card.tags.map((t) => t.label).join(' / ')}`;
+          return `<span class="mini-card-dot" style="--rc:${RARITY_COLORS[card.rarity].hex}" title="${tip}">${
+            stacks > 1 ? `<b class="mini-stack">×${stacks}</b>` : ''
+          }${CARD_SVGS[card.icon]}</span>`;
+        })
         .join('');
+
+      const m = s.metrics;
+      const dmgLabel = m.pellets > 1 ? `${m.damagePerPellet}×${m.pellets}` : `${m.damagePerPellet}`;
+      const dpsColor = m.dps >= 420 ? '#B54CFF' : m.dps >= 180 ? '#FFB020' : '#00E5FF';
+      const dmgColor = m.damageMult >= 2.0 ? '#B54CFF' : m.damageMult >= 1.3 ? '#FFB020' : '#F2F6FF';
+      const rofText = `${m.fireRate.toFixed(1)}/s`;
+      const shardText = `${m.shardMult.toFixed(1)}×`;
+      const dashText = `${m.dashCooldown.toFixed(1)}s`;
 
       this.combatHud.innerHTML = `
         <div class="hud-top-center">
@@ -201,6 +226,53 @@ export class HudController {
             ${s.phase !== 'prep' && s.shardsBanked > 0 ? `<span class="shard-sub">BANK ${s.shardsBanked}</span>` : ''}
           </div>
           ${s.combo >= 3 ? `<div class="combo-badge"><span>${s.combo}×</span> STREAK</div>` : ''}
+        </div>
+
+        <div class="metrics-rail">
+          <div class="metric-chip" style="--mc:${dpsColor}" title="Estimated Damage Per Second">
+            <span class="metric-ico">${METRIC_SVGS.dps}</span>
+            <span class="metric-lbl">DPS</span>
+            <b class="metric-val">${fmtCompact(m.dps)}</b>
+          </div>
+          <div class="metric-chip" style="--mc:${dmgColor}" title="Damage Per Shot (${m.damageMult.toFixed(2)}×)">
+            <span class="metric-ico">${METRIC_SVGS.dmg}</span>
+            <span class="metric-lbl">DMG</span>
+            <b class="metric-val">${dmgLabel}</b>
+          </div>
+          <div class="metric-chip" style="--mc:#00E5FF" title="Fire Rate">
+            <span class="metric-ico">${METRIC_SVGS.rof}</span>
+            <span class="metric-lbl">ROF</span>
+            <b class="metric-val">${rofText}</b>
+          </div>
+          <div class="metric-chip" style="--mc:#4EF2B8" title="Move Speed">
+            <span class="metric-ico">${METRIC_SVGS.spd}</span>
+            <span class="metric-lbl">SPD</span>
+            <b class="metric-val">${m.moveSpeed}</b>
+          </div>
+          <div class="metric-chip" style="--mc:#9AA7C0" title="Dash Cooldown">
+            <span class="metric-ico">${METRIC_SVGS.dash}</span>
+            <span class="metric-lbl">DASH</span>
+            <b class="metric-val">${dashText}</b>
+          </div>
+          <div class="metric-chip" style="--mc:#FFB020" title="Core Shard Multiplier">
+            <span class="metric-ico">${METRIC_SVGS.shard}</span>
+            <span class="metric-lbl">SHD</span>
+            <b class="metric-val">${shardText}</b>
+          </div>
+          ${
+            m.pierce > 0
+              ? `<div class="metric-chip" style="--mc:#B54CFF" title="Projectile Pierce">
+                  <span class="metric-ico">${METRIC_SVGS.pierce}</span>
+                  <span class="metric-lbl">PRC</span>
+                  <b class="metric-val">+${m.pierce}</b>
+                </div>`
+              : ''
+          }
+          <div class="metric-chip" style="--mc:#FF5B7C" title="Eliminations This Run">
+            <span class="metric-ico">${METRIC_SVGS.kills}</span>
+            <span class="metric-lbl">KO</span>
+            <b class="metric-val">${m.kills}</b>
+          </div>
         </div>
 
         <div class="hud-bottom-left">
@@ -250,7 +322,7 @@ export class HudController {
         <div class="title-screen">
           <div class="eyebrow">OVERCLOCKED TEST VAULT</div>
           <h1 class="game-title">DRAFT <span>&amp;</span> BREAK</h1>
-          <p class="title-sub">Survive escalating heat waves. Draft broken synergies. Fracture the Core Warden.</p>
+          <p class="title-sub">Quick-run wave shooter made for lobby queues. Draft broken synergies &amp; fracture the Core Warden.</p>
           <div class="title-actions">
             <button class="btn-primary" id="btn-play-now">PLAY</button>
             <button class="btn-secondary" id="btn-enter-hub">VAULT HUB (${s.shardsBanked} ◆)</button>

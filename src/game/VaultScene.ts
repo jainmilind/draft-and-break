@@ -1706,9 +1706,14 @@ export class VaultScene extends Phaser.Scene {
   private emitHud(): void {
     const profile = this.persistence.getProfile();
     const stats = this.runState.computeStats(profile);
+    const weapon = this.runState.getWeapon();
     const boss = this.enemies.find((e) => e.kind === 'boss') ?? this.enemies.find((e) => e.kind === 'miniboss');
     const dashCharge =
       stats.dashCooldown > 0 ? Math.max(0, Math.min(1, 1 - this.dashCooldownTimer / stats.dashCooldown)) : 1;
+    const damagePerPellet = Math.round(weapon.damage * stats.damageMult);
+    const fireRate = weapon.fireRate * stats.fireRateMult;
+    const dps = Math.round(weapon.damage * stats.damageMult * weapon.pellets * fireRate);
+    const hasteMult = this.killHasteTimer > 0 ? 1 + stats.killHasteStrength : 1;
 
     this.onHudUpdate({
       phase: this.phase,
@@ -1731,7 +1736,19 @@ export class VaultScene extends Phaser.Scene {
       shardsBanked: profile.coreShards,
       combo: this.combo,
       comboTimer: Math.max(0, Math.min(1, this.comboTimer / 3.2)),
-      weapon: this.runState.getWeapon(),
+      weapon,
+      metrics: {
+        damagePerPellet,
+        pellets: weapon.pellets,
+        fireRate,
+        dps,
+        moveSpeed: Math.round(stats.moveSpeed * hasteMult),
+        dashCooldown: stats.dashCooldown,
+        shardMult: stats.shardMult,
+        pierce: weapon.pierce,
+        kills: this.runState.kills,
+        damageMult: stats.damageMult,
+      },
       rerolls: this.runState.rerolls,
       draftChoices: this.draftChoices,
       activeCards: this.runState.getActiveCardsList(),

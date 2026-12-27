@@ -125,6 +125,19 @@ export interface RunSummary {
   activeCards: Array<{ card: CardDef; stacks: number }>;
 }
 
+export interface RunMetrics {
+  damagePerPellet: number;
+  pellets: number;
+  fireRate: number;
+  dps: number;
+  moveSpeed: number;
+  dashCooldown: number;
+  shardMult: number;
+  pierce: number;
+  kills: number;
+  damageMult: number;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   wave: number;
@@ -147,6 +160,7 @@ export interface HudSnapshot {
   combo: number;
   comboTimer: number; // 0..1
   weapon: WeaponDef;
+  metrics: RunMetrics;
   rerolls: number;
   draftChoices: CardDef[];
   activeCards: Array<{ card: CardDef; stacks: number }>;
