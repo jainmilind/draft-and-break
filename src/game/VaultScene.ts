@@ -615,20 +615,21 @@ export class VaultScene extends Phaser.Scene {
 
   private buildWaveQueue(wave: number, enemyCountMult: number): SpawnTicket[] {
     const queue: SpawnTicket[] = [];
-    const baseCount = Math.round((5 + wave * 2.4) * enemyCountMult);
+    const lateSurge = wave >= 5 ? (wave - 4) * 1.25 : 0;
+    const baseCount = Math.round((6 + wave * 2.9 + lateSurge) * enemyCountMult);
     const gatePick = (i: number) => (i + Math.floor(Math.random() * 2)) % 4;
 
-    let t = 0.25;
+    let t = 0.2;
     for (let i = 0; i < baseCount; i++) {
       let kind: EnemyKind = 'striker';
       const r = Math.random();
-      if (wave >= 5 && r < 0.2) kind = 'splicer';
-      else if (wave >= 3 && r < 0.42) kind = 'bruiser';
-      else if (wave >= 2 && r < 0.68) kind = 'rifleman';
+      if (wave >= 5 && r < 0.24) kind = 'splicer';
+      else if (wave >= 3 && r < 0.48) kind = 'bruiser';
+      else if (wave >= 2 && r < 0.78) kind = 'rifleman';
       else kind = 'striker';
 
       queue.push({ kind, gateIndex: gatePick(i), delay: t });
-      t += Math.max(0.32, 0.92 - wave * 0.045);
+      t += Math.max(0.22, 0.88 - wave * 0.055);
     }
 
     // Mini-bosses on Waves 3, 6, 9, and Endless multiples of 3!
@@ -638,7 +639,7 @@ export class VaultScene extends Phaser.Scene {
       queue.unshift({
         kind: 'miniboss',
         gateIndex: Math.floor(Math.random() * 4),
-        delay: 0.6,
+        delay: 0.55,
         name,
       });
     }
@@ -647,15 +648,25 @@ export class VaultScene extends Phaser.Scene {
     if (wave === 10) {
       queue.length = 0;
       queue.push({ kind: 'boss', gateIndex: 0, delay: 0.65, name: 'CORE WARDEN' });
-      // Light escort drones
-      for (let i = 0; i < Math.round(3 * enemyCountMult); i++) {
-        queue.push({ kind: 'striker', gateIndex: (i + 1) % 4, delay: 2.2 + i * 0.6 });
+      // Escort squad keeps pressure high during the boss fight
+      const escorts = Math.round(5 * enemyCountMult);
+      for (let i = 0; i < escorts; i++) {
+        queue.push({
+          kind: i % 2 === 0 ? 'rifleman' : 'splicer',
+          gateIndex: (i + 1) % 4,
+          delay: 1.8 + i * 0.55,
+        });
       }
     }
 
     // Sort by spawn delay
     queue.sort((a, b) => a.delay - b.delay);
     return queue;
+  }
+
+  private getEnemyDamageScale(wave: number): number {
+    if (wave <= 2) return 1 + (wave - 1) * 0.14;
+    return 1 + (wave - 1) * 0.22 + Math.pow(Math.max(0, wave - 4), 1.32) * 0.1;
   }
 
   private spawnEnemy(kind: EnemyKind, gateIndex: number, name?: string): void {
@@ -665,53 +676,55 @@ export class VaultScene extends Phaser.Scene {
     const sy = g.y + g.ny * 36 + (Math.random() - 0.5) * 26;
     const wave = this.runState.wave;
     const stats = this.runState.computeStats(this.persistence.getProfile());
-    const scaleHp = 1 + (wave - 1) * 0.19 + (wave > 10 ? (wave - 10) * 0.15 : 0);
+    const scaleHp = wave <= 2 ? 1 + (wave - 1) * 0.22 : Math.pow(1.25, wave - 1);
+    const scaleDmg = this.getEnemyDamageScale(wave);
 
     let tex = 'enemy_striker';
     let radius = 16;
-    let maxHp = Math.round(42 * scaleHp);
-    let speed = 152 + Math.min(85, wave * 7);
-    let damage = 12 + Math.floor(wave * 1.1);
+    let maxHp = Math.round(44 * scaleHp);
+    let speed = 158 + Math.min(115, wave * 9);
+    let damage = Math.round(12 * scaleDmg);
     let shardValue = 2;
     let barW = 32;
 
     if (kind === 'rifleman') {
       tex = 'enemy_rifleman';
       radius = 18;
-      maxHp = Math.round(52 * scaleHp);
-      speed = 96 + Math.min(40, wave * 3);
-      damage = 13 + wave;
+      maxHp = Math.round(54 * scaleHp);
+      speed = 102 + Math.min(58, wave * 4.5);
+      damage = Math.round(13 * scaleDmg);
       shardValue = 3;
     } else if (kind === 'bruiser') {
       tex = 'enemy_bruiser';
       radius = 25;
-      maxHp = Math.round(115 * scaleHp);
-      speed = 86 + Math.min(35, wave * 2.5);
-      damage = 20 + Math.floor(wave * 1.5);
+      maxHp = Math.round(124 * scaleHp);
+      speed = 90 + Math.min(48, wave * 3.5);
+      damage = Math.round(19 * scaleDmg);
       shardValue = 5;
       barW = 46;
     } else if (kind === 'splicer') {
       tex = 'enemy_splicer';
       radius = 17;
-      maxHp = Math.round(62 * scaleHp);
-      speed = 195 + Math.min(75, wave * 5);
-      damage = 15 + wave;
+      maxHp = Math.round(66 * scaleHp);
+      speed = 205 + Math.min(95, wave * 6.5);
+      damage = Math.round(15 * scaleDmg);
       shardValue = 4;
     } else if (kind === 'miniboss') {
       tex = 'enemy_bruiser';
       radius = 34;
-      maxHp = Math.round(420 * scaleHp * stats.bossHpMult);
-      speed = 104 + Math.min(36, wave * 2.5);
-      damage = 24 + wave;
-      shardValue = 18;
+      maxHp = Math.round(460 * scaleHp * stats.bossHpMult);
+      speed = 112 + Math.min(48, wave * 3.5);
+      damage = Math.round(22 * scaleDmg);
+      shardValue = 20;
       barW = 64;
     } else if (kind === 'boss') {
       tex = 'enemy_boss';
       radius = 48;
-      maxHp = Math.round(1950 * stats.bossHpMult);
-      speed = 88;
-      damage = 28;
-      shardValue = 55;
+      const endlessBossMult = wave > 10 ? Math.pow(1.2, wave - 10) : 1;
+      maxHp = Math.round(2900 * stats.bossHpMult * endlessBossMult);
+      speed = 98;
+      damage = Math.round(24 * Math.min(2.2, scaleDmg * 0.65));
+      shardValue = 65;
       barW = 90;
     }
 
@@ -1099,6 +1112,9 @@ export class VaultScene extends Phaser.Scene {
   }
 
   private updateEnemies(dt: number): void {
+    const wave = this.runState.wave;
+    const bulletSpeedBonus = Math.min(185, (wave - 1) * 18);
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       const dx = this.px - e.x;
@@ -1131,30 +1147,63 @@ export class VaultScene extends Phaser.Scene {
         e.sprite.setRotation(angleToPlayer);
 
         e.attackTimer -= dt;
-        if (e.attackTimer <= 0.52 && e.attackTimer > 0) {
+        if (e.attackTimer <= 0.45 && e.attackTimer > 0) {
           // Crimson aim telegraph laser!
           e.aimAngle = angleToPlayer;
-          e.telegraph?.lineStyle(2, PALETTE.crimson, 0.45 + (0.52 - e.attackTimer));
+          e.telegraph?.lineStyle(2, PALETTE.crimson, 0.48 + (0.45 - e.attackTimer));
           e.telegraph?.beginPath();
           e.telegraph?.moveTo(e.x, e.y);
-          e.telegraph?.lineTo(e.x + Math.cos(e.aimAngle) * 340, e.y + Math.sin(e.aimAngle) * 340);
+          e.telegraph?.lineTo(e.x + Math.cos(e.aimAngle) * 360, e.y + Math.sin(e.aimAngle) * 360);
           e.telegraph?.strokePath();
         } else if (e.attackTimer <= 0) {
-          e.attackTimer = 1.9 + Math.random() * 0.6;
-          this.fireEnemyBullet(e.x, e.y, angleToPlayer, 355, e.damage, 6.5, PALETTE.crimson);
+          // Escalate shots & fire rate aggressively on later waves!
+          const shots = wave >= 9 ? 5 : wave >= 6 ? 3 : wave >= 3 ? 2 : 1;
+          const baseCd = wave >= 9 ? 0.95 : wave >= 6 ? 1.15 : wave >= 3 ? 1.38 : 1.75;
+          e.attackTimer = baseCd + Math.random() * 0.35;
+          const spreadStep = shots >= 5 ? 0.14 : 0.16;
+          const speed = 355 + bulletSpeedBonus;
+          for (let s = 0; s < shots; s++) {
+            const off = shots === 1 ? 0 : (s - (shots - 1) / 2) * spreadStep;
+            this.fireEnemyBullet(e.x, e.y, angleToPlayer + off, speed, e.damage, 6.5, PALETTE.crimson);
+          }
         }
       } else if (e.kind === 'bruiser') {
         e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 4);
         e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 4);
         e.sprite.setRotation(angleToPlayer);
+
+        // Bruisers start launching heavy amber fan volleys from Wave 4+!
+        if (wave >= 4) {
+          e.attackTimer -= dt;
+          if (e.attackTimer <= 0) {
+            e.attackTimer = Math.max(1.35, 2.5 - wave * 0.08) + Math.random() * 0.4;
+            const shots = wave >= 7 ? 5 : 3;
+            const speed = 275 + bulletSpeedBonus * 0.7;
+            for (let s = 0; s < shots; s++) {
+              const off = (s - (shots - 1) / 2) * 0.22;
+              this.fireEnemyBullet(e.x, e.y, angleToPlayer + off, speed, Math.round(e.damage * 0.85), 8, PALETTE.amber);
+            }
+            this.spawnShockwave(e.x, e.y, PALETTE.amber, 16, 62, 0.26);
+          }
+        }
       } else if (e.kind === 'splicer') {
         e.attackTimer -= dt;
         if (e.attackTimer <= 0) {
-          e.attackTimer = 2.0 + Math.random() * 0.5;
-          const burst = 380;
+          e.attackTimer = Math.max(1.1, 1.95 - wave * 0.06) + Math.random() * 0.4;
+          const burst = 400 + Math.min(90, wave * 6);
           e.vx = dirX * burst;
           e.vy = dirY * burst;
-          this.spawnShockwave(e.x, e.y, PALETTE.violet, 8, 42, 0.25);
+          this.spawnShockwave(e.x, e.y, PALETTE.violet, 8, 46, 0.25);
+
+          // Splicers shed crisp violet bolts on dash in Waves 5+!
+          if (wave >= 5) {
+            const boltCount = wave >= 8 ? 4 : 2;
+            const speed = 310 + bulletSpeedBonus * 0.75;
+            for (let s = 0; s < boltCount; s++) {
+              const a = angleToPlayer + (s % 2 === 0 ? 1 : -1) * (0.28 + Math.floor(s / 2) * 0.26);
+              this.fireEnemyBullet(e.x, e.y, a, speed, Math.round(e.damage * 0.8), 6.5, PALETTE.violet);
+            }
+          }
         } else {
           e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed * 0.72, dt * 3.5);
           e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed * 0.72, dt * 3.5);
@@ -1163,61 +1212,70 @@ export class VaultScene extends Phaser.Scene {
       } else if (e.kind === 'miniboss') {
         e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 3.5);
         e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 3.5);
-        e.spinAngle += dt * 1.4;
+        e.spinAngle += dt * (1.5 + wave * 0.08);
         e.sprite.setRotation(e.spinAngle);
 
         e.attackTimer -= dt;
         if (e.attackTimer <= 0) {
-          e.attackTimer = 2.1;
-          const ringCount = 8;
+          e.attackTimer = Math.max(1.15, 2.05 - wave * 0.08);
+          const ringCount = wave >= 9 ? 16 : wave >= 6 ? 12 : 8;
+          const ringSpeed = 285 + bulletSpeedBonus * 0.65;
           for (let k = 0; k < ringCount; k++) {
             const a = e.spinAngle + (k * Math.PI * 2) / ringCount;
-            this.fireEnemyBullet(e.x, e.y, a, 285, Math.round(e.damage * 0.8), 7.5, PALETTE.violet);
+            this.fireEnemyBullet(e.x, e.y, a, ringSpeed, Math.round(e.damage * 0.82), 7.5, PALETTE.violet);
           }
-          this.spawnShockwave(e.x, e.y, PALETTE.violet, 20, 95, 0.35);
+          // Plus aimed crimson burst from Wave 6+!
+          if (wave >= 6) {
+            for (const spread of [-0.18, 0, 0.18]) {
+              this.fireEnemyBullet(e.x, e.y, angleToPlayer + spread, 360 + bulletSpeedBonus * 0.6, e.damage, 7.5, PALETTE.crimson);
+            }
+          }
+          this.spawnShockwave(e.x, e.y, PALETTE.violet, 20, 105, 0.35);
         }
       } else if (e.kind === 'boss') {
-        // CORE WARDEN — 2 dramatic phases!
+        // CORE WARDEN — 2 intense phases!
         const hpRatio = e.hp / e.maxHp;
         if (hpRatio < 0.5 && e.phase === 1) {
           e.phase = 2;
           this.showToast('CORE WARDEN — PHASE 2', '#FF2A55', 2.2);
           this.spawnShockwave(e.x, e.y, PALETTE.crimson, 30, 320, 0.65);
           this.cameras.main.shake(300, 0.012);
-          // Summon 2 flank drones
-          this.spawnEnemy('striker', 1);
-          this.spawnEnemy('striker', 3);
+          // Summon flank shooters + strikers
+          this.spawnEnemy('rifleman', 1);
+          this.spawnEnemy('rifleman', 3);
+          this.spawnEnemy('splicer', 2);
         }
 
-        const speedBoost = e.phase === 2 ? 1.28 : 1;
+        const speedBoost = e.phase === 2 ? 1.32 : 1;
         e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed * speedBoost, dt * 2.5);
         e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed * speedBoost, dt * 2.5);
-        e.spinAngle += dt * (e.phase === 2 ? 2.1 : 1.0);
+        e.spinAngle += dt * (e.phase === 2 ? 2.4 : 1.15);
         e.sprite.setRotation(e.spinAngle);
 
         e.attackTimer -= dt;
-        if (e.attackTimer <= 0.48 && e.attackTimer > 0) {
+        if (e.attackTimer <= 0.44 && e.attackTimer > 0) {
           // Telegraph 4-way burst rays
           e.telegraph?.lineStyle(2.5, PALETTE.crimson, 0.55);
           for (let k = 0; k < 4; k++) {
             const a = angleToPlayer + (k * Math.PI) / 2;
             e.telegraph?.beginPath();
             e.telegraph?.moveTo(e.x, e.y);
-            e.telegraph?.lineTo(e.x + Math.cos(a) * 280, e.y + Math.sin(a) * 280);
+            e.telegraph?.lineTo(e.x + Math.cos(a) * 320, e.y + Math.sin(a) * 320);
             e.telegraph?.strokePath();
           }
         } else if (e.attackTimer <= 0) {
-          e.attackTimer = e.phase === 2 ? 1.35 : 1.95;
-          const count = e.phase === 2 ? 14 : 10;
+          e.attackTimer = e.phase === 2 ? 1.12 : 1.62;
+          const count = e.phase === 2 ? 18 : 12;
           for (let k = 0; k < count; k++) {
             const a = e.spinAngle + (k * Math.PI * 2) / count;
-            this.fireEnemyBullet(e.x, e.y, a, e.phase === 2 ? 320 : 265, 18, 8.5, PALETTE.crimson);
+            this.fireEnemyBullet(e.x, e.y, a, e.phase === 2 ? 360 : 300, e.damage, 8.5, PALETTE.crimson);
           }
-          // Plus targeted 3-round volley
-          for (const spread of [-0.18, 0, 0.18]) {
-            this.fireEnemyBullet(e.x, e.y, angleToPlayer + spread, 370, 20, 8, PALETTE.amber);
+          // Targeted fan volley (3 shots P1, 5 shots P2)
+          const spreads = e.phase === 2 ? [-0.32, -0.16, 0, 0.16, 0.32] : [-0.2, 0, 0.2];
+          for (const spread of spreads) {
+            this.fireEnemyBullet(e.x, e.y, angleToPlayer + spread, e.phase === 2 ? 430 : 395, Math.round(e.damage * 1.1), 8.2, PALETTE.amber);
           }
-          this.spawnShockwave(e.x, e.y, PALETTE.crimson, 26, 150, 0.36);
+          this.spawnShockwave(e.x, e.y, PALETTE.crimson, 26, 165, 0.36);
         }
       }
 
@@ -1456,7 +1514,7 @@ export class VaultScene extends Phaser.Scene {
   private damagePlayer(amount: number, srcX: number, srcY: number): void {
     if (this.invulnTimer > 0 || this.phase !== 'combat') return;
 
-    this.invulnTimer = 0.55;
+    this.invulnTimer = 0.42;
     vaultAudio.playPlayerHurt();
     this.cameras.main.shake(170, 0.009);
     this.spawnBurst(this.px, this.py, PALETTE.crimson, 12, 180);
