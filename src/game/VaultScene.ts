@@ -1,0 +1,1751 @@
+import Phaser from 'phaser';
+import { ARENA_RADIUS, ArenaRenderer, COVER_LAYOUT, MONOLITH_RADIUS, SPAWN_GATES } from './arenaRenderer';
+import { vaultAudio } from './audio';
+import { rollDraftChoices } from './cardCatalog';
+import { crazyGames } from './crazygames';
+import { PersistenceManager } from './persistenceManager';
+import { RunStateManager } from './runStateManager';
+import { generateAllTextures } from './textureFactory';
+import {
+  CardDef,
+  GamePhase,
+  getHeatPhaseForWave,
+  HeatPhaseId,
+  HudSnapshot,
+  PALETTE,
+  RARITY_COLORS,
+  RunSummary,
+  UpgradeKey,
+} from './types';
+
+type EnemyKind = 'striker' | 'rifleman' | 'bruiser' | 'splicer' | 'miniboss' | 'boss';
+
+interface EnemyEntity {
+  sprite: Phaser.GameObjects.Image;
+  hpBarBg: Phaser.GameObjects.Rectangle;
+  hpBarFill: Phaser.GameObjects.Rectangle;
+  telegraph?: Phaser.GameObjects.Graphics;
+  kind: EnemyKind;
+  name?: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+  shardValue: number;
+  attackTimer: number;
+  telegraphTimer: number;
+  aimAngle: number;
+  hitFlash: number;
+  phase: number;
+  spinAngle: number;
+}
+
+interface BulletEntity {
+  sprite: Phaser.GameObjects.Image;
+  fromPlayer: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  pierce: number;
+  knockback: number;
+  life: number;
+  hitSet: Set<EnemyEntity>;
+}
+
+interface ShardEntity {
+  sprite: Phaser.GameObjects.Image;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  value: number;
+  life: number;
+  magnetized: boolean;
+}
+
+interface ShockwaveRing {
+  arc: Phaser.GameObjects.Arc;
+  life: number;
+  maxLife: number;
+  startR: number;
+  endR: number;
+}
+
+interface SpawnTicket {
+  kind: EnemyKind;
+  gateIndex: number;
+  delay: number;
+  name?: string;
+}
+
+export interface MobileInputState {
+  moveX: number;
+  moveY: number;
+  aimX: number;
+  aimY: number;
+  aimActive: boolean;
+  fireHeld: boolean;
+}
+
+export class VaultScene extends Phaser.Scene {
+  private persistence: PersistenceManager;
+  private runState = new RunStateManager();
+  private onHudUpdate: (snapshot: HudSnapshot) => void;
+
+  private arena!: ArenaRenderer;
+  private playerSprite!: Phaser.GameObjects.Image;
+  private playerAura!: Phaser.GameObjects.Arc;
+  private playerGlow!: Phaser.GameObjects.Image;
+  private vignette!: Phaser.GameObjects.Image;
+  private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+
+  private phase: GamePhase = 'title';
+  private previousPhaseBeforePause: GamePhase = 'combat';
+  private currentHeatId: HeatPhaseId = 'cold_boot';
+  private kioskOpen = false;
+
+  // Player state
+  private px = 0;
+  private py = 155;
+  private pvx = 0;
+  private pvy = 0;
+  private playerAngle = -Math.PI / 2;
+  private hp = 100;
+  private maxHp = 100;
+  private shield = 50;
+  private maxShield = 50;
+  private invulnTimer = 0;
+  private dashTimer = 0;
+  private dashCooldownTimer = 0;
+  private dashDirX = 0;
+  private dashDirY = -1;
+  private fireCooldown = 0;
+  private killHasteTimer = 0;
+  private ghostTimer = 0;
+
+  // Combat & Wave state
+  private enemies: EnemyEntity[] = [];
+  private bullets: BulletEntity[] = [];
+  private shards: ShardEntity[] = [];
+  private shockwaves: ShockwaveRing[] = [];
+  private spawnQueue: SpawnTicket[] = [];
+  private waveTotalEnemies = 0;
+  private waveKilledEnemies = 0;
+  private waveClearDelay = 0;
+  private combo = 0;
+  private comboTimer = 0;
+  private hitStopTimer = 0;
+  private slowMoTimer = 0;
+  private toastText: string | null = null;
+  private toastColor = '#00E5FF';
+  private toastTimer = 0;
+  private leftStartPadInPrep = false;
+
+  // Draft & Summary
+  private draftChoices: CardDef[] = [];
+  private summary: RunSummary | null = null;
+
+  // Input
+  private keys!: {
+    w: Phaser.Input.Keyboard.Key;
+    a: Phaser.Input.Keyboard.Key;
+    s: Phaser.Input.Keyboard.Key;
+    d: Phaser.Input.Keyboard.Key;
+    up: Phaser.Input.Keyboard.Key;
+    down: Phaser.Input.Keyboard.Key;
+    left: Phaser.Input.Keyboard.Key;
+    right: Phaser.Input.Keyboard.Key;
+    space: Phaser.Input.Keyboard.Key;
+    shift: Phaser.Input.Keyboard.Key;
+    r: Phaser.Input.Keyboard.Key;
+    p: Phaser.Input.Keyboard.Key;
+    esc: Phaser.Input.Keyboard.Key;
+    enter: Phaser.Input.Keyboard.Key;
+  };
+  private pointerDown = false;
+  private pointerWorld = new Phaser.Math.Vector2(0, 0);
+  private mobileInput: MobileInputState = {
+    moveX: 0,
+    moveY: 0,
+    aimX: 0,
+    aimY: 0,
+    aimActive: false,
+    fireHeld: false,
+  };
+  private isTouchDevice = false;
+
+  // HUD push throttle
+  private hudAccum = 0;
+
+  constructor(persistence: PersistenceManager, onHudUpdate: (snapshot: HudSnapshot) => void) {
+    super({ key: 'VaultScene' });
+    this.persistence = persistence;
+    this.onHudUpdate = onHudUpdate;
+  }
+
+  create(): void {
+    generateAllTextures(this);
+    this.isTouchDevice =
+      window.matchMedia('(pointer: coarse)').matches ||
+      'ontouchstart' in window ||
+      navigator.maxTouchPoints > 0;
+
+    // Camera setup: crisp framing of the entire octagonal arena
+    this.cameras.main.setBackgroundColor('#0f131c');
+    this.cameras.main.centerOn(0, 0);
+    this.updateCameraZoom();
+    this.scale.on('resize', () => this.updateCameraZoom());
+
+    const initHeat = getHeatPhaseForWave(1);
+    this.arena = new ArenaRenderer(this, initHeat);
+
+    // Reusable spark burst emitter (additive, zero smoke overdraw!)
+    this.sparkEmitter = this.add.particles(0, 0, 'spark_dot', {
+      speed: { min: 70, max: 280 },
+      scale: { start: 0.55, end: 0 },
+      alpha: { start: 1, end: 0 },
+      lifespan: { min: 180, max: 420 },
+      blendMode: Phaser.BlendModes.ADD,
+      emitting: false,
+    });
+    this.sparkEmitter.setDepth(16);
+
+    // Player visual aura (flex tier unlocked at W10 / W13 / W16)
+    this.playerAura = this.add
+      .arc(this.px, this.py, 26, 0, 360, false, PALETTE.cyan, 0)
+      .setStrokeStyle(2.5, PALETTE.cyan, 0)
+      .setDepth(9);
+    this.playerGlow = this.add
+      .image(this.px, this.py, 'soft_glow')
+      .setScale(1.05)
+      .setTint(PALETTE.cyan)
+      .setAlpha(0.32)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(8);
+    this.playerSprite = this.add.image(this.px, this.py, 'player_unit').setDepth(10);
+    this.refreshPlayerAura();
+
+    // Subtle seamless camera backdrop vignette handled by CSS radial-gradient on #ui-root
+    this.vignette = this.add
+      .image(0, 0, 'vignette_tex')
+      .setDisplaySize(1450, 1450)
+      .setAlpha(0)
+      .setDepth(35);
+
+    this.setupInput();
+
+    // Audio unlock & ad lifecycle wiring
+    this.input.on('pointerdown', () => vaultAudio.unlock());
+    this.input.keyboard?.on('keydown', () => vaultAudio.unlock());
+
+    crazyGames.bindAdLifecycle(
+      () => {
+        vaultAudio.setAdMuted(true);
+        if (this.phase === 'combat') {
+          this.previousPhaseBeforePause = this.phase;
+          this.phase = 'paused';
+          crazyGames.gameplayStop();
+          this.emitHud();
+        }
+      },
+      () => {
+        vaultAudio.setAdMuted(false);
+        this.emitHud();
+      },
+    );
+
+    vaultAudio.setMuted(this.persistence.getProfile().muted);
+    crazyGames.loadingStop();
+    this.emitHud();
+  }
+
+  private updateCameraZoom(): void {
+    const w = this.scale.width;
+    const h = this.scale.height;
+    // Frame the octagonal vault cleanly with top clearance for the wave/boss HUD pill
+    const fitSpan = 1090;
+    const zoom = Math.max(0.34, Math.min(w / fitSpan, h / fitSpan) * 0.99);
+    this.cameras.main.setZoom(zoom);
+    this.cameras.main.centerOn(0, -14);
+  }
+
+  private setupInput(): void {
+    const kb = this.input.keyboard;
+    if (kb) {
+      this.keys = {
+        w: kb.addKey(Phaser.Input.Keyboard.KeyCodes.W),
+        a: kb.addKey(Phaser.Input.Keyboard.KeyCodes.A),
+        s: kb.addKey(Phaser.Input.Keyboard.KeyCodes.S),
+        d: kb.addKey(Phaser.Input.Keyboard.KeyCodes.D),
+        up: kb.addKey(Phaser.Input.Keyboard.KeyCodes.UP),
+        down: kb.addKey(Phaser.Input.Keyboard.KeyCodes.DOWN),
+        left: kb.addKey(Phaser.Input.Keyboard.KeyCodes.LEFT),
+        right: kb.addKey(Phaser.Input.Keyboard.KeyCodes.RIGHT),
+        space: kb.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE),
+        shift: kb.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT),
+        r: kb.addKey(Phaser.Input.Keyboard.KeyCodes.R),
+        p: kb.addKey(Phaser.Input.Keyboard.KeyCodes.P),
+        esc: kb.addKey(Phaser.Input.Keyboard.KeyCodes.ESC),
+        enter: kb.addKey(Phaser.Input.Keyboard.KeyCodes.ENTER),
+      };
+
+      kb.on('keydown-SPACE', () => {
+        if (this.phase === 'title') {
+          this.enterPrepOrStart(true);
+        } else if (this.phase === 'prep' && !this.kioskOpen) {
+          this.beginCombatWave(1);
+        } else if (this.phase === 'combat') {
+          this.tryDash();
+        }
+      });
+      kb.on('keydown-SHIFT', () => {
+        if (this.phase === 'combat') this.tryDash();
+      });
+      kb.on('keydown-ENTER', () => {
+        if (this.phase === 'title') this.enterPrepOrStart(true);
+        else if (this.phase === 'prep' && !this.kioskOpen) this.beginCombatWave(1);
+      });
+      kb.on('keydown-R', () => {
+        if (this.phase === 'draft') this.rerollDraft();
+      });
+      kb.on('keydown-P', () => this.togglePause());
+      kb.on('keydown-ESC', () => {
+        if (this.kioskOpen) {
+          this.kioskOpen = false;
+          this.emitHud();
+        } else {
+          this.togglePause();
+        }
+      });
+      kb.on('keydown-ONE', () => {
+        if (this.phase === 'draft') this.selectDraftCard(0);
+      });
+      kb.on('keydown-TWO', () => {
+        if (this.phase === 'draft') this.selectDraftCard(1);
+      });
+      kb.on('keydown-THREE', () => {
+        if (this.phase === 'draft') this.selectDraftCard(2);
+      });
+    }
+
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (this.isTouchDevice) return;
+      if (pointer.rightButtonDown()) {
+        if (this.phase === 'combat') this.tryDash();
+        return;
+      }
+      this.pointerDown = true;
+      this.pointerWorld.copy(this.cameras.main.getWorldPoint(pointer.x, pointer.y));
+    });
+    this.input.on('pointerup', () => {
+      this.pointerDown = false;
+    });
+    this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (this.isTouchDevice) return;
+      this.pointerWorld.copy(this.cameras.main.getWorldPoint(pointer.x, pointer.y));
+    });
+  }
+
+  // --- Public UI API ---
+
+  enterPrepOrStart(instantCombat = false): void {
+    vaultAudio.unlock();
+    vaultAudio.playUiClick();
+    this.resetArenaEntities();
+    const profile = this.persistence.getProfile();
+    this.runState.reset(profile);
+    const stats = this.runState.computeStats(profile);
+    this.maxHp = stats.maxHp;
+    this.hp = stats.maxHp;
+    this.maxShield = stats.maxShield;
+    this.shield = stats.maxShield;
+    this.px = 0;
+    this.py = 155;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.dashCooldownTimer = 0;
+    this.invulnTimer = 0;
+    this.summary = null;
+    this.draftChoices = [];
+    this.kioskOpen = false;
+    this.leftStartPadInPrep = false;
+    this.arena.hideDraftBeacons();
+    this.refreshPlayerAura();
+    this.applyHeatPhaseForWave(1);
+
+    if (instantCombat) {
+      this.beginCombatWave(1);
+    } else {
+      this.phase = 'prep';
+      this.arena.setStartPadVisible(true);
+      this.showToast('UPGRADE OR STEP TO START', '#00E5FF', 2.4);
+      crazyGames.gameplayStop();
+      this.emitHud();
+    }
+  }
+
+  startRunFromPrep(): void {
+    vaultAudio.unlock();
+    vaultAudio.playUiClick();
+    this.kioskOpen = false;
+    if (this.phase === 'prep' || this.phase === 'title') {
+      this.beginCombatWave(1);
+    }
+  }
+
+  openHubFromGameOver(): void {
+    vaultAudio.playUiClick();
+    crazyGames.requestMidgameAd(() => {
+      this.enterPrepOrStart(false);
+    });
+  }
+
+  retryInstant(): void {
+    vaultAudio.playUiClick();
+    crazyGames.requestMidgameAd(() => {
+      this.enterPrepOrStart(true);
+    });
+  }
+
+  reviveWithAd(): void {
+    if (this.runState.reviveUsed || this.phase !== 'gameover') return;
+    crazyGames.requestRewardedAd(
+      () => {
+        this.runState.reviveUsed = true;
+        this.hp = this.maxHp;
+        this.shield = this.maxShield;
+        this.invulnTimer = 2.6;
+        this.clearEnemyBullets();
+        this.spawnShockwave(this.px, this.py, PALETTE.cyan, 20, 260, 0.55);
+        this.summary = null;
+        this.phase = 'combat';
+        crazyGames.gameplayStart();
+        this.showToast('OVERCLOCK REVIVE ACTIVE', '#00E5FF', 2.2);
+        this.emitHud();
+      },
+      () => {
+        this.showToast('AD UNAVAILABLE', '#FFB020', 1.6);
+        this.emitHud();
+      },
+    );
+  }
+
+  toggleKiosk(open?: boolean): void {
+    vaultAudio.playUiClick();
+    this.kioskOpen = open === undefined ? !this.kioskOpen : open;
+    this.emitHud();
+  }
+
+  buyUpgrade(key: UpgradeKey): void {
+    vaultAudio.unlock();
+    if (this.persistence.buyUpgrade(key)) {
+      vaultAudio.playCardPick('rare');
+      const profile = this.persistence.getProfile();
+      // Immediately reflect upgrade in prep room!
+      const stats = this.runState.computeStats(profile);
+      this.maxShield = stats.maxShield;
+      this.shield = stats.maxShield;
+      if (this.phase === 'prep') {
+        this.runState.weaponTier = Math.min(5, profile.upgrades.armorySeed);
+        this.runState.rerolls = 1 + profile.upgrades.rerollCapacitor;
+      }
+      this.spawnShockwave(this.px, this.py, PALETTE.amber, 16, 110, 0.38);
+      this.emitHud();
+    }
+  }
+
+  togglePause(): void {
+    if (this.phase === 'combat' || this.phase === 'prep') {
+      this.previousPhaseBeforePause = this.phase;
+      this.phase = 'paused';
+      crazyGames.gameplayStop();
+      this.emitHud();
+    } else if (this.phase === 'paused') {
+      this.phase = this.previousPhaseBeforePause;
+      if (this.phase === 'combat') crazyGames.gameplayStart();
+      this.emitHud();
+    }
+  }
+
+  toggleMute(): void {
+    const next = !this.persistence.getProfile().muted;
+    this.persistence.setMuted(next);
+    vaultAudio.setMuted(next);
+    this.emitHud();
+  }
+
+  toggleAutoFire(): void {
+    const next = !this.persistence.getProfile().autoFire;
+    this.persistence.setAutoFire(next);
+    this.emitHud();
+  }
+
+  triggerMobileDash(): void {
+    if (this.phase === 'combat') {
+      vaultAudio.unlock();
+      this.tryDash();
+    }
+  }
+
+  setMobileInput(partial: Partial<MobileInputState>): void {
+    Object.assign(this.mobileInput, partial);
+  }
+
+  selectDraftCard(index: number): void {
+    if (this.phase !== 'draft') return;
+    const card = this.draftChoices[index];
+    if (!card) return;
+
+    vaultAudio.playCardPick(card.rarity);
+    const prevWeaponName = this.runState.getWeapon().name;
+    const res = this.runState.applyCard(card.id);
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    this.maxHp = stats.maxHp;
+    this.hp = Math.max(1, Math.min(this.maxHp, this.hp + (res.maxHpDelta > 0 ? res.maxHpDelta : 0)));
+    this.maxShield = stats.maxShield;
+    this.shield = Math.min(this.maxShield, this.shield + Math.max(0, res.maxShieldDelta));
+
+    // Lock-in dopamine juice!
+    const col = RARITY_COLORS[card.rarity].num;
+    this.spawnShockwave(0, 0, col, 45, 340, 0.52);
+    this.spawnBurst(this.px, this.py, col, 18, 220);
+    this.cameras.main.shake(140, 0.006);
+    this.arena.hideDraftBeacons();
+
+    const toastMsg = res.weaponChanged
+      ? `${card.title} • ${res.newWeapon.name}`
+      : `${card.title} LOCKED`;
+    if (res.weaponChanged && res.newWeapon.name !== prevWeaponName) {
+      this.spawnBurst(this.px, this.py, res.newWeapon.colorNum, 16, 200);
+    }
+    this.showToast(toastMsg, RARITY_COLORS[card.rarity].hex, 1.9);
+
+    this.draftChoices = [];
+    this.beginCombatWave(this.runState.wave + 1);
+  }
+
+  rerollDraft(): void {
+    if (this.phase !== 'draft' || this.runState.rerolls <= 0) return;
+    vaultAudio.playUiClick();
+    this.runState.rerolls -= 1;
+    this.rollAndShowDraft();
+  }
+
+  rerollDraftWithAd(): void {
+    if (this.phase !== 'draft' || this.runState.draftAdRerollUsed) return;
+    crazyGames.requestRewardedAd(
+      () => {
+        this.runState.draftAdRerollUsed = true;
+        this.rollAndShowDraft();
+        this.showToast('BONUS REROLL!', '#00E5FF', 1.4);
+      },
+      () => {
+        this.showToast('AD UNAVAILABLE', '#FFB020', 1.4);
+        this.emitHud();
+      },
+    );
+  }
+
+  chooseAscend(): void {
+    if (this.phase !== 'boss_choice') return;
+    vaultAudio.playCardPick('mythic');
+    this.finishRun(true);
+  }
+
+  chooseEndless(): void {
+    if (this.phase !== 'boss_choice') return;
+    vaultAudio.playUiClick();
+    this.runState.isEndless = true;
+    this.showToast('ENDLESS OVERDRIVE ENGAGED', '#B54CFF', 2.4);
+    this.openDraft();
+  }
+
+  // --- Wave & Combat Orchestration ---
+
+  private applyHeatPhaseForWave(wave: number): void {
+    const heat = getHeatPhaseForWave(wave);
+    this.arena.setHeatPhase(heat);
+    if (heat.id !== this.currentHeatId) {
+      this.currentHeatId = heat.id;
+      this.vignette.setAlpha(0);
+      this.spawnShockwave(0, 0, heat.accentNum, 50, 520, 0.72);
+      if (wave > 1) {
+        this.showToast(`${heat.label} — ${heat.subtitle}`, heat.accentHex, 2.4);
+      }
+    }
+  }
+
+  private beginCombatWave(waveNum: number): void {
+    this.runState.wave = waveNum;
+    this.phase = 'combat';
+    this.arena.setStartPadVisible(false);
+    this.applyHeatPhaseForWave(waveNum);
+
+    const profile = this.persistence.getProfile();
+    const stats = this.runState.computeStats(profile);
+
+    // Vault Roulette auto-swaps weapon every wave!
+    if (stats.rouletteActive && waveNum > 1) {
+      const w = this.runState.rollRouletteWeapon();
+      this.showToast(`ROULETTE: ${w.name}`, w.colorHex, 1.8);
+    }
+
+    this.spawnQueue = this.buildWaveQueue(waveNum, stats.enemyCountMult);
+    this.waveTotalEnemies = this.spawnQueue.length;
+    this.waveKilledEnemies = 0;
+
+    if (waveNum === 10 || waveNum % 3 === 0) {
+      vaultAudio.playBossSpawn();
+      this.cameras.main.shake(260, 0.01);
+    }
+
+    crazyGames.gameplayStart();
+    this.emitHud();
+  }
+
+  private buildWaveQueue(wave: number, enemyCountMult: number): SpawnTicket[] {
+    const queue: SpawnTicket[] = [];
+    const baseCount = Math.round((5 + wave * 2.4) * enemyCountMult);
+    const gatePick = (i: number) => (i + Math.floor(Math.random() * 2)) % 4;
+
+    let t = 0.25;
+    for (let i = 0; i < baseCount; i++) {
+      let kind: EnemyKind = 'striker';
+      const r = Math.random();
+      if (wave >= 5 && r < 0.2) kind = 'splicer';
+      else if (wave >= 3 && r < 0.42) kind = 'bruiser';
+      else if (wave >= 2 && r < 0.68) kind = 'rifleman';
+      else kind = 'striker';
+
+      queue.push({ kind, gateIndex: gatePick(i), delay: t });
+      t += Math.max(0.32, 0.92 - wave * 0.045);
+    }
+
+    // Mini-bosses on Waves 3, 6, 9, and Endless multiples of 3!
+    if (wave % 3 === 0 && wave !== 10) {
+      const names = ['GATE ENFORCER', 'VOLT RAVAGER', 'VOID ARBITER', 'OMEGA SENTINEL'];
+      const name = names[Math.min(names.length - 1, Math.floor(wave / 3) - 1)];
+      queue.unshift({
+        kind: 'miniboss',
+        gateIndex: Math.floor(Math.random() * 4),
+        delay: 0.6,
+        name,
+      });
+    }
+
+    // Wave 10: THE CORE WARDEN final boss!
+    if (wave === 10) {
+      queue.length = 0;
+      queue.push({ kind: 'boss', gateIndex: 0, delay: 0.65, name: 'CORE WARDEN' });
+      // Light escort drones
+      for (let i = 0; i < Math.round(3 * enemyCountMult); i++) {
+        queue.push({ kind: 'striker', gateIndex: (i + 1) % 4, delay: 2.2 + i * 0.6 });
+      }
+    }
+
+    // Sort by spawn delay
+    queue.sort((a, b) => a.delay - b.delay);
+    return queue;
+  }
+
+  private spawnEnemy(kind: EnemyKind, gateIndex: number, name?: string): void {
+    const g = SPAWN_GATES[gateIndex];
+    this.arena.triggerGateTelegraph(gateIndex);
+    const sx = g.x + g.nx * 36 + (Math.random() - 0.5) * 26;
+    const sy = g.y + g.ny * 36 + (Math.random() - 0.5) * 26;
+    const wave = this.runState.wave;
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    const scaleHp = 1 + (wave - 1) * 0.19 + (wave > 10 ? (wave - 10) * 0.15 : 0);
+
+    let tex = 'enemy_striker';
+    let radius = 16;
+    let maxHp = Math.round(42 * scaleHp);
+    let speed = 152 + Math.min(85, wave * 7);
+    let damage = 12 + Math.floor(wave * 1.1);
+    let shardValue = 2;
+    let barW = 32;
+
+    if (kind === 'rifleman') {
+      tex = 'enemy_rifleman';
+      radius = 18;
+      maxHp = Math.round(52 * scaleHp);
+      speed = 96 + Math.min(40, wave * 3);
+      damage = 13 + wave;
+      shardValue = 3;
+    } else if (kind === 'bruiser') {
+      tex = 'enemy_bruiser';
+      radius = 25;
+      maxHp = Math.round(115 * scaleHp);
+      speed = 86 + Math.min(35, wave * 2.5);
+      damage = 20 + Math.floor(wave * 1.5);
+      shardValue = 5;
+      barW = 46;
+    } else if (kind === 'splicer') {
+      tex = 'enemy_splicer';
+      radius = 17;
+      maxHp = Math.round(62 * scaleHp);
+      speed = 195 + Math.min(75, wave * 5);
+      damage = 15 + wave;
+      shardValue = 4;
+    } else if (kind === 'miniboss') {
+      tex = 'enemy_bruiser';
+      radius = 34;
+      maxHp = Math.round(420 * scaleHp * stats.bossHpMult);
+      speed = 104 + Math.min(36, wave * 2.5);
+      damage = 24 + wave;
+      shardValue = 18;
+      barW = 64;
+    } else if (kind === 'boss') {
+      tex = 'enemy_boss';
+      radius = 48;
+      maxHp = Math.round(1950 * stats.bossHpMult);
+      speed = 88;
+      damage = 28;
+      shardValue = 55;
+      barW = 90;
+    }
+
+    const sprite = this.add.image(sx, sy, tex).setDepth(kind === 'boss' ? 12 : 10);
+    if (kind === 'miniboss') {
+      sprite.setScale(1.42).setTint(PALETTE.violet);
+    }
+
+    const hpBarBg = this.add
+      .rectangle(sx, sy - radius - 10, barW, 5, 0x0b0f17, 0.85)
+      .setDepth(14)
+      .setVisible(kind !== 'boss');
+    const hpBarFill = this.add
+      .rectangle(sx, sy - radius - 10, barW, 5, kind === 'miniboss' ? PALETTE.violet : PALETTE.crimson, 0.95)
+      .setDepth(15)
+      .setVisible(kind !== 'boss');
+
+    const telegraph =
+      kind === 'rifleman' || kind === 'miniboss' || kind === 'boss'
+        ? this.add.graphics().setDepth(4)
+        : undefined;
+
+    this.spawnShockwave(sx, sy, kind === 'boss' ? PALETTE.crimson : PALETTE.crimson, 10, radius * 2.2, 0.32);
+
+    this.enemies.push({
+      sprite,
+      hpBarBg,
+      hpBarFill,
+      telegraph,
+      kind,
+      name,
+      x: sx,
+      y: sy,
+      vx: 0,
+      vy: 0,
+      radius,
+      hp: maxHp,
+      maxHp,
+      speed,
+      damage,
+      shardValue,
+      attackTimer: 1.0 + Math.random() * 0.8,
+      telegraphTimer: 0,
+      aimAngle: 0,
+      hitFlash: 0,
+      phase: 1,
+      spinAngle: 0,
+    });
+  }
+
+  private openDraft(): void {
+    this.phase = 'draft';
+    this.rollAndShowDraft();
+  }
+
+  private rollAndShowDraft(): void {
+    const profile = this.persistence.getProfile();
+    const guaranteeMythic = this.runState.consumeTitanBountyMythic();
+    this.draftChoices = rollDraftChoices({
+      wave: this.runState.wave,
+      mythicTuningLevel: profile.upgrades.mythicTuning,
+      guaranteeMythic,
+      existingStacks: this.runState.stacks,
+      count: 3,
+    });
+    this.arena.showDraftBeacons(this.draftChoices);
+    this.emitHud();
+  }
+
+  private finishRun(isVictoryAscend: boolean): void {
+    const bonusShards = isVictoryAscend ? 80 : 0;
+    const totalRunShards = this.runState.shardsRun + bonusShards;
+    const stats = this.persistence.recordRunEnd({
+      waveReached: this.runState.wave,
+      kills: this.runState.kills,
+      shardsEarned: totalRunShards,
+      clearedWave10: this.runState.wave10Cleared || isVictoryAscend,
+      wave10TimeSec: this.runState.wave10TimeSec,
+    });
+
+    if (stats.newHighWave || isVictoryAscend) {
+      crazyGames.happytime();
+    }
+
+    this.summary = {
+      waveReached: this.runState.wave,
+      kills: this.runState.kills,
+      shardsEarned: totalRunShards,
+      shardsBanked: this.persistence.getProfile().coreShards,
+      durationSec: this.runState.runTimeSec,
+      newHighWave: stats.newHighWave,
+      newBestTime: stats.newBestTime,
+      auraUnlocked: stats.auraUnlocked,
+      canRevive: !isVictoryAscend && !this.runState.reviveUsed && crazyGames.canShowRewarded(),
+      isVictoryAscend,
+      activeCards: this.runState.getActiveCardsList(),
+    };
+    this.phase = 'gameover';
+    crazyGames.gameplayStop();
+    this.emitHud();
+  }
+
+  private refreshPlayerAura(): void {
+    const tier = this.persistence.getProfile().bestAuraTier;
+    if (tier <= 0) {
+      this.playerAura.setVisible(false);
+    } else {
+      const color = tier === 1 ? PALETTE.cyan : tier === 2 ? PALETTE.amber : PALETTE.violet;
+      this.playerAura.setVisible(true).setStrokeStyle(tier >= 3 ? 3 : 2, color, 0.72);
+    }
+  }
+
+  // --- Main Update Loop ---
+
+  update(_time: number, deltaMs: number): void {
+    const rawDt = Math.min(0.05, deltaMs / 1000);
+    if (this.phase === 'paused') return;
+
+    // Brief hitstop freeze for juicy heavy kills!
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer -= rawDt;
+      return;
+    }
+
+    const dt = this.slowMoTimer > 0 ? rawDt * 0.36 : rawDt;
+    if (this.slowMoTimer > 0) this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt);
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= rawDt;
+      if (this.toastTimer <= 0) this.toastText = null;
+    }
+
+    const isBossActive = this.enemies.some((e) => e.kind === 'boss' || e.kind === 'miniboss');
+    this.arena.update(dt, isBossActive);
+    this.updateShockwaves(dt);
+
+    if (this.phase === 'title') {
+      // Gentle living vault camera orbit feel on title screen
+      this.playerSprite.setPosition(0, 155);
+      this.playerSprite.setRotation(-Math.PI / 2 + Math.sin(_time * 0.0012) * 0.3);
+      this.playerGlow.setPosition(0, 155);
+      this.playerAura.setPosition(0, 155);
+      return;
+    }
+
+    if (this.phase === 'prep') {
+      this.updatePlayerMovement(dt, false);
+      const distToPad = Math.hypot(this.px, this.py - 155);
+      if (distToPad > 56) this.leftStartPadInPrep = true;
+      if (!this.kioskOpen && this.leftStartPadInPrep && distToPad < 32) {
+        this.beginCombatWave(1);
+        return;
+      }
+      this.runState.runTimeSec += dt;
+      this.syncHudThrottled(rawDt);
+      return;
+    }
+
+    if (this.phase === 'combat') {
+      this.runState.runTimeSec += dt;
+      this.updateSpawning(dt);
+      this.updatePlayerMovement(dt, true);
+      this.updatePlayerFiring(dt);
+      this.updateEnemies(dt);
+      this.updateBullets(dt);
+      this.updateShards(dt);
+      this.checkWaveClear();
+
+      if (this.comboTimer > 0) {
+        this.comboTimer -= dt;
+        if (this.comboTimer <= 0) this.combo = 0;
+      }
+    } else if (this.phase === 'wave_clear') {
+      this.updatePlayerMovement(dt, false);
+      this.updateShards(rawDt * 1.4, true);
+      this.waveClearDelay -= rawDt;
+      if (this.waveClearDelay <= 0) {
+        if (this.runState.wave === 10 && !this.runState.isEndless) {
+          this.phase = 'boss_choice';
+          crazyGames.gameplayStop();
+          this.emitHud();
+        } else {
+          this.openDraft();
+        }
+      }
+    }
+
+    this.syncHudThrottled(rawDt);
+  }
+
+  private updateSpawning(dt: number): void {
+    for (let i = this.spawnQueue.length - 1; i >= 0; i--) {
+      this.spawnQueue[i].delay -= dt;
+      if (this.spawnQueue[i].delay <= 0) {
+        const ticket = this.spawnQueue.splice(i, 1)[0];
+        this.spawnEnemy(ticket.kind, ticket.gateIndex, ticket.name);
+      }
+    }
+  }
+
+  private updatePlayerMovement(dt: number, allowDashEffects: boolean): void {
+    const profile = this.persistence.getProfile();
+    const stats = this.runState.computeStats(profile);
+
+    if (this.invulnTimer > 0) this.invulnTimer -= dt;
+    if (this.dashCooldownTimer > 0) this.dashCooldownTimer -= dt;
+    if (this.killHasteTimer > 0) this.killHasteTimer -= dt;
+
+    // Input direction
+    let ix = 0;
+    let iy = 0;
+    if (this.keys) {
+      if (this.keys.a.isDown || this.keys.left.isDown) ix -= 1;
+      if (this.keys.d.isDown || this.keys.right.isDown) ix += 1;
+      if (this.keys.w.isDown || this.keys.up.isDown) iy -= 1;
+      if (this.keys.s.isDown || this.keys.down.isDown) iy += 1;
+    }
+    if (Math.hypot(this.mobileInput.moveX, this.mobileInput.moveY) > 0.1) {
+      ix = this.mobileInput.moveX;
+      iy = this.mobileInput.moveY;
+    }
+    const ilen = Math.hypot(ix, iy);
+    if (ilen > 1) {
+      ix /= ilen;
+      iy /= ilen;
+    }
+
+    const hasteMult = this.killHasteTimer > 0 ? 1 + stats.killHasteStrength : 1;
+    const speed = stats.moveSpeed * hasteMult;
+
+    if (this.dashTimer > 0) {
+      this.dashTimer -= dt;
+      const dashSpeed = stats.dashDistance / 0.16;
+      this.pvx = this.dashDirX * dashSpeed;
+      this.pvy = this.dashDirY * dashSpeed;
+      if (allowDashEffects) {
+        this.ghostTimer -= dt;
+        if (this.ghostTimer <= 0) {
+          this.ghostTimer = 0.032;
+          const g = this.add
+            .image(this.px, this.py, 'player_unit')
+            .setRotation(this.playerAngle)
+            .setAlpha(0.45)
+            .setTint(PALETTE.cyan)
+            .setDepth(8);
+          this.tweens.add({ targets: g, alpha: 0, duration: 190, onComplete: () => g.destroy() });
+        }
+      }
+    } else if (ilen > 0.05) {
+      const accel = stats.slipperyDrag > 1000 ? 18 : 6.2;
+      this.pvx = Phaser.Math.Linear(this.pvx, ix * speed, Math.min(1, accel * dt));
+      this.pvy = Phaser.Math.Linear(this.pvy, iy * speed, Math.min(1, accel * dt));
+    } else {
+      const drag = stats.slipperyDrag * dt;
+      const vlen = Math.hypot(this.pvx, this.pvy);
+      if (vlen <= drag) {
+        this.pvx = 0;
+        this.pvy = 0;
+      } else {
+        const s = (vlen - drag) / vlen;
+        this.pvx *= s;
+        this.pvy *= s;
+      }
+    }
+
+    this.px += this.pvx * dt;
+    this.py += this.pvy * dt;
+
+    // Resolve collisions cleanly against octagonal arena, monolith & steel covers
+    const res = this.resolveArenaCollision(this.px, this.py, 17);
+    this.px = res.x;
+    this.py = res.y;
+
+    // Aiming
+    if (this.isTouchDevice && this.mobileInput.aimActive) {
+      this.playerAngle = Math.atan2(this.mobileInput.aimY, this.mobileInput.aimX);
+    } else if (profile.autoFire && !this.pointerDown && this.enemies.length > 0) {
+      const nearest = this.findNearestEnemy(this.px, this.py);
+      if (nearest) {
+        this.playerAngle = Math.atan2(nearest.y - this.py, nearest.x - this.px);
+      }
+    } else {
+      this.playerAngle = Math.atan2(this.pointerWorld.y - this.py, this.pointerWorld.x - this.px);
+    }
+
+    this.playerSprite.setPosition(this.px, this.py).setRotation(this.playerAngle);
+    this.playerSprite.setAlpha(this.invulnTimer > 0 && Math.floor(this.invulnTimer * 18) % 2 === 0 ? 0.52 : 1);
+    this.playerGlow.setPosition(this.px, this.py);
+    this.playerAura.setPosition(this.px, this.py);
+    const w = this.runState.getWeapon();
+    this.playerGlow.setTint(w.colorNum);
+  }
+
+  private tryDash(): void {
+    if (this.dashCooldownTimer > 0 || this.dashTimer > 0) return;
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+
+    let dx = 0;
+    let dy = 0;
+    if (this.keys) {
+      if (this.keys.a.isDown || this.keys.left.isDown) dx -= 1;
+      if (this.keys.d.isDown || this.keys.right.isDown) dx += 1;
+      if (this.keys.w.isDown || this.keys.up.isDown) dy -= 1;
+      if (this.keys.s.isDown || this.keys.down.isDown) dy += 1;
+    }
+    if (Math.hypot(this.mobileInput.moveX, this.mobileInput.moveY) > 0.1) {
+      dx = this.mobileInput.moveX;
+      dy = this.mobileInput.moveY;
+    }
+    const len = Math.hypot(dx, dy);
+    if (len > 0.05) {
+      this.dashDirX = dx / len;
+      this.dashDirY = dy / len;
+    } else {
+      this.dashDirX = Math.cos(this.playerAngle);
+      this.dashDirY = Math.sin(this.playerAngle);
+    }
+
+    this.dashTimer = 0.16;
+    this.dashCooldownTimer = stats.dashCooldown;
+    this.invulnTimer = Math.max(this.invulnTimer, 0.24);
+    vaultAudio.playDash();
+    this.spawnShockwave(this.px, this.py, PALETTE.cyan, 10, 56, 0.24);
+
+    if (stats.dashShieldGain > 0) {
+      this.shield = Math.min(this.maxShield, this.shield + stats.dashShieldGain);
+      this.spawnBurst(this.px, this.py, PALETTE.amber, 7, 130);
+    }
+  }
+
+  private updatePlayerFiring(dt: number): void {
+    this.fireCooldown -= dt;
+    const profile = this.persistence.getProfile();
+    const shouldFire =
+      this.pointerDown ||
+      this.mobileInput.fireHeld ||
+      (profile.autoFire && this.enemies.length > 0);
+    if (!shouldFire || this.fireCooldown > 0) return;
+
+    const stats = this.runState.computeStats(profile);
+    const w = this.runState.getWeapon();
+    this.fireCooldown = 1 / (w.fireRate * stats.fireRateMult);
+
+    const muzzleX = this.px + Math.cos(this.playerAngle) * 24;
+    const muzzleY = this.py + Math.sin(this.playerAngle) * 24;
+    const count = w.pellets;
+
+    for (let i = 0; i < count; i++) {
+      const offset =
+        count === 1
+          ? (Math.random() - 0.5) * w.spreadRad
+          : ((i / (count - 1)) - 0.5) * w.spreadRad * 2 + (Math.random() - 0.5) * 0.03;
+      const a = this.playerAngle + offset;
+      const sprite = this.add
+        .image(muzzleX, muzzleY, 'bullet_pill')
+        .setRotation(a)
+        .setScale(0.75 * stats.bulletScale, 0.62 * stats.bulletScale)
+        .setTint(w.colorNum)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(11);
+
+      this.bullets.push({
+        sprite,
+        fromPlayer: true,
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(a) * w.projectileSpeed,
+        vy: Math.sin(a) * w.projectileSpeed,
+        radius: w.bulletRadius * stats.bulletScale,
+        damage: w.damage * stats.damageMult,
+        pierce: w.pierce,
+        knockback: w.knockback,
+        life: 1.25,
+        hitSet: new Set(),
+      });
+    }
+
+    // Crisp micro muzzle flash & subtle recoil kick
+    this.sparkEmitter.setParticleTint(w.colorNum);
+    this.sparkEmitter.emitParticleAt(muzzleX, muzzleY, 2);
+    if (w.muzzleKick > 2.2) {
+      this.cameras.main.shake(55, 0.0018);
+    }
+    vaultAudio.playShot(w.soundPitch);
+  }
+
+  private updateEnemies(dt: number): void {
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      const dx = this.px - e.x;
+      const dy = this.py - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const dirX = dx / dist;
+      const dirY = dy / dist;
+      const angleToPlayer = Math.atan2(dy, dx);
+
+      // Visual hit flash decay
+      if (e.hitFlash > 0) {
+        e.hitFlash -= dt;
+        if (e.hitFlash <= 0) {
+          e.sprite.clearTint();
+          if (e.kind === 'miniboss') e.sprite.setTint(PALETTE.violet);
+        }
+      }
+
+      e.telegraph?.clear();
+
+      if (e.kind === 'striker') {
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 6);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 6);
+        e.sprite.setRotation(angleToPlayer);
+      } else if (e.kind === 'rifleman') {
+        const desiredDist = 235;
+        const moveScale = dist > desiredDist + 25 ? 1 : dist < desiredDist - 35 ? -0.6 : 0;
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed * moveScale, dt * 5);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed * moveScale, dt * 5);
+        e.sprite.setRotation(angleToPlayer);
+
+        e.attackTimer -= dt;
+        if (e.attackTimer <= 0.52 && e.attackTimer > 0) {
+          // Crimson aim telegraph laser!
+          e.aimAngle = angleToPlayer;
+          e.telegraph?.lineStyle(2, PALETTE.crimson, 0.45 + (0.52 - e.attackTimer));
+          e.telegraph?.beginPath();
+          e.telegraph?.moveTo(e.x, e.y);
+          e.telegraph?.lineTo(e.x + Math.cos(e.aimAngle) * 340, e.y + Math.sin(e.aimAngle) * 340);
+          e.telegraph?.strokePath();
+        } else if (e.attackTimer <= 0) {
+          e.attackTimer = 1.9 + Math.random() * 0.6;
+          this.fireEnemyBullet(e.x, e.y, angleToPlayer, 355, e.damage, 6.5, PALETTE.crimson);
+        }
+      } else if (e.kind === 'bruiser') {
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 4);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 4);
+        e.sprite.setRotation(angleToPlayer);
+      } else if (e.kind === 'splicer') {
+        e.attackTimer -= dt;
+        if (e.attackTimer <= 0) {
+          e.attackTimer = 2.0 + Math.random() * 0.5;
+          const burst = 380;
+          e.vx = dirX * burst;
+          e.vy = dirY * burst;
+          this.spawnShockwave(e.x, e.y, PALETTE.violet, 8, 42, 0.25);
+        } else {
+          e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed * 0.72, dt * 3.5);
+          e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed * 0.72, dt * 3.5);
+        }
+        e.sprite.setRotation(Math.atan2(e.vy, e.vx));
+      } else if (e.kind === 'miniboss') {
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed, dt * 3.5);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed, dt * 3.5);
+        e.spinAngle += dt * 1.4;
+        e.sprite.setRotation(e.spinAngle);
+
+        e.attackTimer -= dt;
+        if (e.attackTimer <= 0) {
+          e.attackTimer = 2.1;
+          const ringCount = 8;
+          for (let k = 0; k < ringCount; k++) {
+            const a = e.spinAngle + (k * Math.PI * 2) / ringCount;
+            this.fireEnemyBullet(e.x, e.y, a, 285, Math.round(e.damage * 0.8), 7.5, PALETTE.violet);
+          }
+          this.spawnShockwave(e.x, e.y, PALETTE.violet, 20, 95, 0.35);
+        }
+      } else if (e.kind === 'boss') {
+        // CORE WARDEN — 2 dramatic phases!
+        const hpRatio = e.hp / e.maxHp;
+        if (hpRatio < 0.5 && e.phase === 1) {
+          e.phase = 2;
+          this.showToast('CORE WARDEN — PHASE 2', '#FF2A55', 2.2);
+          this.spawnShockwave(e.x, e.y, PALETTE.crimson, 30, 320, 0.65);
+          this.cameras.main.shake(300, 0.012);
+          // Summon 2 flank drones
+          this.spawnEnemy('striker', 1);
+          this.spawnEnemy('striker', 3);
+        }
+
+        const speedBoost = e.phase === 2 ? 1.28 : 1;
+        e.vx = Phaser.Math.Linear(e.vx, dirX * e.speed * speedBoost, dt * 2.5);
+        e.vy = Phaser.Math.Linear(e.vy, dirY * e.speed * speedBoost, dt * 2.5);
+        e.spinAngle += dt * (e.phase === 2 ? 2.1 : 1.0);
+        e.sprite.setRotation(e.spinAngle);
+
+        e.attackTimer -= dt;
+        if (e.attackTimer <= 0.48 && e.attackTimer > 0) {
+          // Telegraph 4-way burst rays
+          e.telegraph?.lineStyle(2.5, PALETTE.crimson, 0.55);
+          for (let k = 0; k < 4; k++) {
+            const a = angleToPlayer + (k * Math.PI) / 2;
+            e.telegraph?.beginPath();
+            e.telegraph?.moveTo(e.x, e.y);
+            e.telegraph?.lineTo(e.x + Math.cos(a) * 280, e.y + Math.sin(a) * 280);
+            e.telegraph?.strokePath();
+          }
+        } else if (e.attackTimer <= 0) {
+          e.attackTimer = e.phase === 2 ? 1.35 : 1.95;
+          const count = e.phase === 2 ? 14 : 10;
+          for (let k = 0; k < count; k++) {
+            const a = e.spinAngle + (k * Math.PI * 2) / count;
+            this.fireEnemyBullet(e.x, e.y, a, e.phase === 2 ? 320 : 265, 18, 8.5, PALETTE.crimson);
+          }
+          // Plus targeted 3-round volley
+          for (const spread of [-0.18, 0, 0.18]) {
+            this.fireEnemyBullet(e.x, e.y, angleToPlayer + spread, 370, 20, 8, PALETTE.amber);
+          }
+          this.spawnShockwave(e.x, e.y, PALETTE.crimson, 26, 150, 0.36);
+        }
+      }
+
+      // Soft separation between enemies so they read clearly
+      for (let j = i - 1; j >= 0; j--) {
+        const other = this.enemies[j];
+        const sx = e.x - other.x;
+        const sy = e.y - other.y;
+        const sd = Math.hypot(sx, sy) || 1;
+        const minD = e.radius + other.radius + 4;
+        if (sd < minD) {
+          const push = (minD - sd) * 3.2 * dt;
+          e.x += (sx / sd) * push;
+          e.y += (sy / sd) * push;
+          other.x -= (sx / sd) * push;
+          other.y -= (sy / sd) * push;
+        }
+      }
+
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      const c = this.resolveArenaCollision(e.x, e.y, e.radius);
+      e.x = c.x;
+      e.y = c.y;
+
+      e.sprite.setPosition(e.x, e.y);
+      const barW = e.kind === 'miniboss' ? 64 : e.kind === 'bruiser' ? 46 : 32;
+      e.hpBarBg.setPosition(e.x, e.y - e.radius - 10);
+      e.hpBarFill.setPosition(e.x - (barW * (1 - Math.max(0, e.hp) / e.maxHp)) / 2, e.y - e.radius - 10);
+      e.hpBarFill.width = Math.max(0.5, barW * (Math.max(0, e.hp) / e.maxHp));
+
+      // Contact damage with player
+      if (Math.hypot(this.px - e.x, this.py - e.y) < e.radius + 15) {
+        this.damagePlayer(e.damage, e.x, e.y);
+      }
+    }
+  }
+
+  private fireEnemyBullet(
+    x: number,
+    y: number,
+    angle: number,
+    speed: number,
+    damage: number,
+    radius: number,
+    color: number,
+  ): void {
+    const sprite = this.add
+      .image(x, y, 'spark_dot')
+      .setScale((radius * 2) / 12)
+      .setTint(color)
+      .setDepth(12);
+    this.bullets.push({
+      sprite,
+      fromPlayer: false,
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      radius,
+      damage,
+      pierce: 0,
+      knockback: 0,
+      life: 3.1,
+      hitSet: new Set(),
+    });
+  }
+
+  private updateBullets(dt: number): void {
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      const b = this.bullets[i];
+      b.life -= dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.sprite.setPosition(b.x, b.y);
+
+      if (b.life <= 0 || this.isPointBlocked(b.x, b.y, b.radius * 0.4)) {
+        this.sparkEmitter.setParticleTint(b.fromPlayer ? PALETTE.cyan : PALETTE.crimson);
+        this.sparkEmitter.emitParticleAt(b.x, b.y, 2);
+        b.sprite.destroy();
+        this.bullets.splice(i, 1);
+        continue;
+      }
+
+      if (b.fromPlayer) {
+        let destroyed = false;
+        for (let j = this.enemies.length - 1; j >= 0; j--) {
+          const e = this.enemies[j];
+          if (b.hitSet.has(e)) continue;
+          if (Math.hypot(b.x - e.x, b.y - e.y) <= b.radius + e.radius) {
+            b.hitSet.add(e);
+            this.damageEnemy(e, j, b.damage, b.vx, b.vy, b.knockback);
+            if (b.pierce > 0) {
+              b.pierce -= 1;
+            } else {
+              destroyed = true;
+              break;
+            }
+          }
+        }
+        if (destroyed) {
+          b.sprite.destroy();
+          this.bullets.splice(i, 1);
+        }
+      } else {
+        if (Math.hypot(b.x - this.px, b.y - this.py) <= b.radius + 14) {
+          this.damagePlayer(b.damage, b.x, b.y);
+          b.sprite.destroy();
+          this.bullets.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  private damageEnemy(
+    e: EnemyEntity,
+    index: number,
+    dmg: number,
+    bvx: number,
+    bvy: number,
+    knockback: number,
+  ): void {
+    e.hp -= dmg;
+    e.hitFlash = 0.085;
+    e.sprite.setTint(0xffffff).setTintMode(Phaser.TintModes.FILL);
+
+    const blen = Math.hypot(bvx, bvy) || 1;
+    const kbResist = e.kind === 'boss' ? 0.05 : e.kind === 'miniboss' ? 0.15 : e.kind === 'bruiser' ? 0.38 : 1;
+    e.vx += (bvx / blen) * knockback * kbResist;
+    e.vy += (bvy / blen) * knockback * kbResist;
+
+    if (e.hp <= 0) {
+      this.killEnemy(e, index);
+    } else {
+      vaultAudio.playHit(false);
+      this.sparkEmitter.setParticleTint(PALETTE.amber);
+      this.sparkEmitter.emitParticleAt(e.x, e.y, 3);
+      this.spawnDamageNumber(e.x, e.y - e.radius * 0.6, Math.round(dmg), dmg >= 45);
+    }
+  }
+
+  private spawnDamageNumber(x: number, y: number, amount: number, isHeavy: boolean): void {
+    const txt = this.add
+      .text(x + (Math.random() - 0.5) * 16, y, `${amount}`, {
+        fontFamily: 'Chakra Petch, sans-serif',
+        fontSize: isHeavy ? '17px' : '13px',
+        fontStyle: 'bold',
+        color: isHeavy ? '#FFB020' : '#F2F6FF',
+        stroke: '#0E121A',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5)
+      .setDepth(19);
+    this.tweens.add({
+      targets: txt,
+      y: y - 34,
+      alpha: 0,
+      scale: isHeavy ? 1.18 : 1.0,
+      duration: 460,
+      ease: 'Cubic.easeOut',
+      onComplete: () => txt.destroy(),
+    });
+  }
+
+  private killEnemy(e: EnemyEntity, index: number): void {
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    this.runState.kills += 1;
+    this.waveKilledEnemies += 1;
+    this.combo += 1;
+    this.comboTimer = 3.2;
+
+    if (stats.shieldOnKill > 0) {
+      this.shield = Math.min(this.maxShield, this.shield + stats.shieldOnKill);
+    }
+    if (stats.killHasteStrength > 0) {
+      this.killHasteTimer = 1.6;
+    }
+
+    const isBig = e.kind === 'boss' || e.kind === 'miniboss' || e.kind === 'bruiser';
+    vaultAudio.playHit(true);
+    this.spawnBurst(
+      e.x,
+      e.y,
+      e.kind === 'boss' ? PALETTE.crimson : e.kind === 'miniboss' ? PALETTE.violet : PALETTE.amber,
+      e.kind === 'boss' ? 36 : isBig ? 18 : 10,
+      e.kind === 'boss' ? 340 : 210,
+    );
+    this.spawnShockwave(
+      e.x,
+      e.y,
+      e.kind === 'boss' ? PALETTE.crimson : PALETTE.amber,
+      10,
+      e.radius * (e.kind === 'boss' ? 5.2 : 2.6),
+      e.kind === 'boss' ? 0.7 : 0.3,
+    );
+
+    if (e.kind === 'boss') {
+      this.hitStopTimer = 0.085;
+      this.slowMoTimer = 0.65;
+      this.cameras.main.shake(420, 0.015);
+      this.runState.wave10Cleared = true;
+      this.runState.wave10TimeSec = this.runState.runTimeSec;
+      crazyGames.happytime();
+    } else if (e.kind === 'miniboss') {
+      this.hitStopTimer = 0.05;
+      this.cameras.main.shake(200, 0.008);
+    }
+
+    // Spawn Core Shards
+    const shardCount = e.kind === 'boss' ? 14 : e.kind === 'miniboss' ? 7 : Math.max(1, Math.min(3, Math.floor(e.shardValue / 2)));
+    const totalVal = Math.max(1, Math.round(e.shardValue * stats.shardMult));
+    const per = Math.max(1, Math.round(totalVal / shardCount));
+    for (let s = 0; s < shardCount; s++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 70 + Math.random() * 140;
+      const sprite = this.add.image(e.x, e.y, 'shard_crystal').setScale(0.75).setDepth(9);
+      this.shards.push({
+        sprite,
+        x: e.x,
+        y: e.y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        value: per,
+        life: 16,
+        magnetized: false,
+      });
+    }
+
+    e.sprite.destroy();
+    e.hpBarBg.destroy();
+    e.hpBarFill.destroy();
+    e.telegraph?.destroy();
+    this.enemies.splice(index, 1);
+  }
+
+  private damagePlayer(amount: number, srcX: number, srcY: number): void {
+    if (this.invulnTimer > 0 || this.phase !== 'combat') return;
+
+    this.invulnTimer = 0.55;
+    vaultAudio.playPlayerHurt();
+    this.cameras.main.shake(170, 0.009);
+    this.spawnBurst(this.px, this.py, PALETTE.crimson, 12, 180);
+
+    const dx = this.px - srcX;
+    const dy = this.py - srcY;
+    const d = Math.hypot(dx, dy) || 1;
+    this.pvx += (dx / d) * 260;
+    this.pvy += (dy / d) * 260;
+
+    if (this.shield >= amount) {
+      this.shield -= amount;
+    } else {
+      const remainder = amount - this.shield;
+      this.shield = 0;
+      this.hp -= remainder;
+    }
+
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.spawnBurst(this.px, this.py, PALETTE.cyan, 28, 280);
+      this.finishRun(false);
+    }
+  }
+
+  private updateShards(dt: number, forceMagnet = false): void {
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    for (let i = this.shards.length - 1; i >= 0; i--) {
+      const s = this.shards[i];
+      s.life -= dt;
+      const dx = this.px - s.x;
+      const dy = this.py - s.y;
+      const d = Math.hypot(dx, dy) || 1;
+
+      if (forceMagnet || d < stats.magnetRange) s.magnetized = true;
+      if (s.magnetized) {
+        const pull = 540 + (forceMagnet ? 280 : 0);
+        s.vx = (dx / d) * pull;
+        s.vy = (dy / d) * pull;
+      } else {
+        s.vx *= Math.max(0, 1 - dt * 4.5);
+        s.vy *= Math.max(0, 1 - dt * 4.5);
+      }
+
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.sprite.setPosition(s.x, s.y);
+      s.sprite.setRotation(s.sprite.rotation + dt * 3.5);
+
+      if (d < 24) {
+        this.runState.shardsRun += s.value;
+        vaultAudio.playShardPickup(this.combo);
+        s.sprite.destroy();
+        this.shards.splice(i, 1);
+      } else if (s.life <= 0) {
+        s.sprite.destroy();
+        this.shards.splice(i, 1);
+      }
+    }
+  }
+
+  private checkWaveClear(): void {
+    if (this.spawnQueue.length > 0 || this.enemies.length > 0) return;
+
+    this.phase = 'wave_clear';
+    this.waveClearDelay = 0.92;
+    this.slowMoTimer = 0.36;
+    vaultAudio.playWaveClear();
+    this.clearEnemyBullets();
+
+    const stats = this.runState.computeStats(this.persistence.getProfile());
+    this.shield = Math.min(this.maxShield, this.shield + stats.waveClearShield);
+    this.hp = Math.min(this.maxHp, this.hp + 15);
+
+    this.spawnShockwave(0, 0, PALETTE.cyan, 40, 560, 0.72);
+    this.showToast(`WAVE ${this.runState.wave} CLEARED`, '#00E5FF', 1.4);
+    this.emitHud();
+  }
+
+  private clearEnemyBullets(): void {
+    for (let i = this.bullets.length - 1; i >= 0; i--) {
+      if (!this.bullets[i].fromPlayer) {
+        this.bullets[i].sprite.destroy();
+        this.bullets.splice(i, 1);
+      }
+    }
+  }
+
+  private resetArenaEntities(): void {
+    for (const e of this.enemies) {
+      e.sprite.destroy();
+      e.hpBarBg.destroy();
+      e.hpBarFill.destroy();
+      e.telegraph?.destroy();
+    }
+    this.enemies = [];
+    for (const b of this.bullets) b.sprite.destroy();
+    this.bullets = [];
+    for (const s of this.shards) s.sprite.destroy();
+    this.shards = [];
+    this.spawnQueue = [];
+  }
+
+  // --- Collision Helpers (Smooth Circle-vs-Octagon / Monolith / Rotated OBB) ---
+
+  private resolveArenaCollision(x: number, y: number, r: number): { x: number; y: number } {
+    let rx = x;
+    let ry = y;
+
+    // 1. Octagonal outer wall (approximated smoothly by apothem clamp on 8 normals)
+    const maxR = ARENA_RADIUS - r - 4;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const nx = Math.cos(a);
+      const ny = Math.sin(a);
+      const proj = rx * nx + ry * ny;
+      if (proj > maxR) {
+        const diff = proj - maxR;
+        rx -= nx * diff;
+        ry -= ny * diff;
+      }
+    }
+
+    // 2. Central Monolith pillar
+    const md = Math.hypot(rx, ry) || 1;
+    const minM = MONOLITH_RADIUS + r;
+    if (md < minM) {
+      rx = (rx / md) * minM;
+      ry = (ry / md) * minM;
+    }
+
+    // 3. Four angled steel cover blocks
+    for (const c of COVER_LAYOUT) {
+      const dx = rx - c.x;
+      const dy = ry - c.y;
+      const cos = Math.cos(-c.angle);
+      const sin = Math.sin(-c.angle);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      const hw = c.w / 2;
+      const hh = c.h / 2;
+      const cx = Math.max(-hw, Math.min(hw, lx));
+      const cy = Math.max(-hh, Math.min(hh, ly));
+      const ex = lx - cx;
+      const ey = ly - cy;
+      const dist = Math.hypot(ex, ey);
+      if (dist < r) {
+        const nx = dist > 0.001 ? ex / dist : 0;
+        const ny = dist > 0.001 ? ey / dist : 1;
+        const push = r - dist;
+        const nlx = lx + nx * push;
+        const nly = ly + ny * push;
+        const cosW = Math.cos(c.angle);
+        const sinW = Math.sin(c.angle);
+        rx = c.x + nlx * cosW - nly * sinW;
+        ry = c.y + nlx * sinW + nly * cosW;
+      }
+    }
+
+    return { x: rx, y: ry };
+  }
+
+  private isPointBlocked(x: number, y: number, r: number): boolean {
+    if (Math.hypot(x, y) < MONOLITH_RADIUS + r) return true;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      if (x * Math.cos(a) + y * Math.sin(a) > ARENA_RADIUS - r) return true;
+    }
+    for (const c of COVER_LAYOUT) {
+      const dx = x - c.x;
+      const dy = y - c.y;
+      const cos = Math.cos(-c.angle);
+      const sin = Math.sin(-c.angle);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      if (Math.abs(lx) <= c.w / 2 + r && Math.abs(ly) <= c.h / 2 + r) return true;
+    }
+    return false;
+  }
+
+  private findNearestEnemy(x: number, y: number): EnemyEntity | null {
+    let best: EnemyEntity | null = null;
+    let bestD = Infinity;
+    for (const e of this.enemies) {
+      const d = Math.hypot(e.x - x, e.y - y);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  // --- VFX Helpers ---
+
+  private spawnBurst(x: number, y: number, color: number, count: number, _speed: number): void {
+    this.sparkEmitter.setParticleTint(color);
+    this.sparkEmitter.emitParticleAt(x, y, count);
+  }
+
+  private spawnShockwave(
+    x: number,
+    y: number,
+    color: number,
+    startR: number,
+    endR: number,
+    duration: number,
+  ): void {
+    const arc = this.add
+      .arc(x, y, startR, 0, 360, false, color, 0)
+      .setStrokeStyle(4, color, 0.92)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(17);
+    this.shockwaves.push({ arc, life: duration, maxLife: duration, startR, endR });
+  }
+
+  private updateShockwaves(dt: number): void {
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life -= dt;
+      if (sw.life <= 0) {
+        sw.arc.destroy();
+        this.shockwaves.splice(i, 1);
+        continue;
+      }
+      const p = 1 - sw.life / sw.maxLife;
+      const r = Phaser.Math.Linear(sw.startR, sw.endR, 1 - Math.pow(1 - p, 3));
+      sw.arc.setRadius(r);
+      sw.arc.setAlpha(1 - p);
+    }
+  }
+
+  private showToast(text: string, color: string, duration = 2.0): void {
+    this.toastText = text;
+    this.toastColor = color;
+    this.toastTimer = duration;
+  }
+
+  private syncHudThrottled(dt: number): void {
+    this.hudAccum += dt;
+    if (this.hudAccum >= 0.08) {
+      this.hudAccum = 0;
+      this.emitHud();
+    }
+  }
+
+  private emitHud(): void {
+    const profile = this.persistence.getProfile();
+    const stats = this.runState.computeStats(profile);
+    const boss = this.enemies.find((e) => e.kind === 'boss') ?? this.enemies.find((e) => e.kind === 'miniboss');
+    const dashCharge =
+      stats.dashCooldown > 0 ? Math.max(0, Math.min(1, 1 - this.dashCooldownTimer / stats.dashCooldown)) : 1;
+
+    this.onHudUpdate({
+      phase: this.phase,
+      wave: this.runState.wave,
+      waveTarget: 10,
+      isEndless: this.runState.isEndless,
+      heatPhase: getHeatPhaseForWave(this.runState.wave),
+      hp: Math.ceil(this.hp),
+      maxHp: this.maxHp,
+      shield: Math.ceil(this.shield),
+      maxShield: this.maxShield,
+      dashCharge,
+      enemiesRemaining: this.spawnQueue.length + this.enemies.length,
+      enemiesTotal: Math.max(1, this.waveTotalEnemies),
+      bossName: boss?.name ?? null,
+      bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
+      bossMaxHp: boss ? boss.maxHp : 0,
+      bossIsFinal: boss?.kind === 'boss',
+      shardsRun: this.runState.shardsRun,
+      shardsBanked: profile.coreShards,
+      combo: this.combo,
+      comboTimer: Math.max(0, Math.min(1, this.comboTimer / 3.2)),
+      weapon: this.runState.getWeapon(),
+      rerolls: this.runState.rerolls,
+      draftChoices: this.draftChoices,
+      activeCards: this.runState.getActiveCardsList(),
+      runTimeSec: this.runState.runTimeSec,
+      autoFire: profile.autoFire,
+      muted: profile.muted,
+      isTouchDevice: this.isTouchDevice,
+      rewardedAvailable: crazyGames.canShowRewarded(),
+      draftAdRerollUsed: this.runState.draftAdRerollUsed,
+      profile,
+      toastText: this.toastText,
+      toastColor: this.toastColor,
+      summary: this.summary,
+      kioskOpen: this.kioskOpen,
+    });
+  }
+}
