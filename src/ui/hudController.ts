@@ -173,9 +173,11 @@ export class HudController {
       const hpPct = Math.max(0, Math.min(100, (s.hp / Math.max(1, s.maxHp)) * 100));
       const shPct = Math.max(0, Math.min(100, (s.shield / Math.max(1, s.maxShield)) * 100));
       const dashPct = Math.round(s.dashCharge * 100);
-      const waveProgress = s.isEndless
-        ? `WAVE ${s.wave} ∞`
-        : `WAVE ${s.wave} / ${s.waveTarget}`;
+      const waveProgress = s.hellstormActive
+        ? `HELLSTORM · ${s.hellstormSec.toFixed(1)}s`
+        : s.isEndless
+          ? `WAVE ${s.wave} ∞`
+          : `WAVE ${s.wave} / ${s.waveTarget}`;
 
       const bossHtml = s.bossName
         ? `
@@ -211,9 +213,11 @@ export class HudController {
             <span class="wave-num">${s.phase === 'prep' ? 'TEST VAULT' : waveProgress}</span>
             <span class="heat-tag">${s.heatPhase.label}</span>
             ${
-              s.phase === 'combat' && !s.bossName
+              s.phase === 'combat' && !s.bossName && !s.hellstormActive
                 ? `<span class="enemy-count">${s.enemiesRemaining} LEFT</span>`
-                : ''
+                : s.hellstormActive
+                  ? `<span class="enemy-count">IMPOSSIBLE</span>`
+                  : ''
             }
           </div>
           ${bossHtml}
@@ -444,10 +448,10 @@ export class HudController {
         <div class="modal-panel is-victory">
           <div class="eyebrow" style="color:#FFB020">MIRROR SELF SHATTERED · ${fmtTime(s.runTimeSec)}</div>
           <h2>VAULT FRACTURED</h2>
-          <p class="modal-sub">You beat your own build. Bank your victory bonus (+80 ◆) and ascend — or push deeper into Endless Overdrive.</p>
+          <p class="modal-sub">You beat your own build. Bank your victory bonus (+80 ◆) and ascend — or enter <b>Wave 11: Impossible Bullet Storm</b> (+3 ◆/s survived).</p>
           <div class="modal-actions">
             <button class="btn-primary" id="btn-ascend">ASCEND (+80 ◆)</button>
-            <button class="btn-violet" id="btn-endless">ENDLESS OVERDRIVE</button>
+            <button class="btn-violet" id="btn-endless">WAVE 11 · HELLSTORM</button>
           </div>
         </div>
       `;

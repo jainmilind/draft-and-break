@@ -172,6 +172,13 @@ export class VaultScene extends Phaser.Scene {
   private toastColor = '#00E5FF';
   private toastTimer = 0;
   private leftStartPadInPrep = false;
+  // Wave 11+ "Impossible Protocol" bullet-hell finale state
+  private hellstormActive = false;
+  private hellstormElapsed = 0;
+  private hellstormFireTimer = 0;
+  private hellstormSpawnTimer = 0;
+  private hellstormAngle = 0;
+  private hellstormShardAccum = 0;
 
   // Draft & Summary
   private draftChoices: CardDef[] = [];
@@ -403,6 +410,12 @@ export class VaultScene extends Phaser.Scene {
     this.draftChoices = [];
     this.kioskOpen = false;
     this.leftStartPadInPrep = false;
+    this.hellstormActive = false;
+    this.hellstormElapsed = 0;
+    this.hellstormFireTimer = 0;
+    this.hellstormSpawnTimer = 0;
+    this.hellstormAngle = 0;
+    this.hellstormShardAccum = 0;
     this.arena.hideDraftBeacons();
     this.refreshPlayerAura();
     this.applyHeatPhaseForWave(1);
@@ -590,7 +603,7 @@ export class VaultScene extends Phaser.Scene {
     if (this.phase !== 'boss_choice') return;
     vaultAudio.playUiClick();
     this.runState.isEndless = true;
-    this.showToast('ENDLESS OVERDRIVE ENGAGED', '#B54CFF', 2.4);
+    this.showToast('PICK 1 LAST CARD · THEN HELLSTORM', '#FF2A55', 2.4);
     this.openDraft();
   }
 
@@ -628,9 +641,22 @@ export class VaultScene extends Phaser.Scene {
     this.waveTotalEnemies = this.spawnQueue.length;
     this.waveKilledEnemies = 0;
 
-    if (waveNum === 10 || waveNum % 3 === 0) {
+    if (waveNum === 10 || waveNum === 9 || waveNum >= 11 || waveNum % 3 === 0) {
       vaultAudio.playBossSpawn();
-      this.cameras.main.shake(260, 0.01);
+      this.cameras.main.shake(waveNum >= 11 ? 380 : 260, waveNum >= 11 ? 0.014 : 0.01);
+    }
+
+    if (waveNum >= 11) {
+      this.hellstormActive = true;
+      this.hellstormElapsed = 0;
+      this.hellstormFireTimer = 0.25;
+      this.hellstormSpawnTimer = 0.8;
+      this.hellstormAngle = 0;
+      this.hellstormShardAccum = 0;
+      this.spawnShockwave(0, 0, PALETTE.crimson, 40, 620, 0.85);
+      this.showToast('IMPOSSIBLE PROTOCOL — GOOD LUCK.', '#FF2A55', 3.0);
+    } else {
+      this.hellstormActive = false;
     }
 
     crazyGames.gameplayStart();
@@ -675,8 +701,17 @@ export class VaultScene extends Phaser.Scene {
       });
     }
 
-    // Wave 10 (and Endless multiples of 5!): FIGHT YOURSELF — exact mirror clone of your build!
-    if (wave === 10 || (wave > 10 && wave % 5 === 0)) {
+    // Wave 11+: IMPOSSIBLE PROTOCOL bullet storm starts with 4 flankers & never stops!
+    if (wave >= 11) {
+      queue.length = 0;
+      for (let i = 0; i < 4; i++) {
+        queue.push({ kind: i % 2 === 0 ? 'rifleman' : 'splicer', gateIndex: i, delay: 0.3 + i * 0.2 });
+      }
+      return queue;
+    }
+
+    // Wave 10: FIGHT YOURSELF — exact mirror clone of your build!
+    if (wave === 10) {
       queue.length = 0;
       const wName = this.runState.getWeapon().name;
       queue.push({
@@ -972,12 +1007,17 @@ export class VaultScene extends Phaser.Scene {
     if (this.phase === 'combat') {
       this.runState.runTimeSec += dt;
       this.updateSpawning(dt);
+      if (this.hellstormActive) {
+        this.updateHellstorm(dt);
+      }
       this.updatePlayerMovement(dt, true);
       this.updatePlayerFiring(dt);
       this.updateEnemies(dt);
       this.updateBullets(dt);
       this.updateShards(dt);
-      this.checkWaveClear();
+      if (!this.hellstormActive) {
+        this.checkWaveClear();
+      }
 
       if (this.comboTimer > 0) {
         this.comboTimer -= dt;
@@ -999,6 +1039,77 @@ export class VaultScene extends Phaser.Scene {
     }
 
     this.syncHudThrottled(rawDt);
+  }
+
+  private updateHellstorm(dt: number): void {
+    this.hellstormElapsed += dt;
+    this.hellstormAngle += dt * (1.7 + Math.min(3.0, this.hellstormElapsed * 0.14));
+
+    // Award +3 Core Shards per second survived in the impossible finale!
+    this.hellstormShardAccum += dt * 3;
+    if (this.hellstormShardAccum >= 1) {
+      const gain = Math.floor(this.hellstormShardAccum);
+      this.hellstormShardAccum -= gain;
+      this.runState.shardsRun += gain;
+    }
+
+    // Cap active enemy bullets so the screen looks completely flooded at smooth 60fps
+    let enemyBulletCount = 0;
+    for (const b of this.bullets) {
+      if (!b.fromPlayer) enemyBulletCount += 1;
+    }
+
+    // Escalating spiral bullet storm from all 4 outer gates + central monolith!
+    this.hellstormFireTimer -= dt;
+    if (this.hellstormFireTimer <= 0) {
+      const t = this.hellstormElapsed;
+      // Tightens rapidly from 0.36s down to 0.12s!
+      this.hellstormFireTimer = Math.max(0.12, 0.36 - t * 0.015);
+      const dmg = Math.round(20 + t * 2.4);
+      const spd = 250 + Math.min(240, t * 14);
+
+      if (enemyBulletCount < 275) {
+        // 1. Central monolith spinning bullet spiral (6 → 12 arms over time)
+        const arms = t >= 10 ? 12 : t >= 5 ? 9 : 6;
+        for (let k = 0; k < arms; k++) {
+          const a = this.hellstormAngle + (k * Math.PI * 2) / arms;
+          const col = k % 3 === 0 ? PALETTE.crimson : k % 3 === 1 ? PALETTE.violet : PALETTE.amber;
+          this.fireEnemyBullet(Math.cos(a) * 58, Math.sin(a) * 58, a, spd, dmg, 7.2, col);
+        }
+
+        // 2. All 4 outer vault gates flash & fire sweeping crossfire volleys
+        const gateIdx = Math.floor(this.hellstormElapsed * 4) % 4;
+        for (let g = 0; g < 4; g++) {
+          const gate = SPAWN_GATES[g];
+          if (g === gateIdx || t >= 6) {
+            this.arena.triggerGateTelegraph(g);
+            const aim = Math.atan2(this.py - gate.y, this.px - gate.x);
+            const fan = t >= 8 ? [-0.34, -0.17, 0, 0.17, 0.34] : [-0.24, 0, 0.24];
+            for (const off of fan) {
+              this.fireEnemyBullet(
+                gate.x + gate.nx * 24,
+                gate.y + gate.ny * 24,
+                aim + off,
+                spd + 75,
+                dmg,
+                7,
+                PALETTE.crimson,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // Never-ending reinforcements keep pouring from all 4 gates so it's truly impossible!
+    this.hellstormSpawnTimer -= dt;
+    if (this.hellstormSpawnTimer <= 0 && this.enemies.length < 22) {
+      this.hellstormSpawnTimer = Math.max(0.45, 1.3 - this.hellstormElapsed * 0.04);
+      const g = Math.floor(Math.random() * 4);
+      const r = Math.random();
+      const kind: EnemyKind = r < 0.45 ? 'rifleman' : r < 0.78 ? 'splicer' : 'bruiser';
+      this.spawnEnemy(kind, g);
+    }
   }
 
   private updateSpawning(dt: number): void {
@@ -1984,6 +2095,8 @@ export class VaultScene extends Phaser.Scene {
       bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
       bossMaxHp: boss ? boss.maxHp : 0,
       bossIsFinal: boss?.kind === 'mirror' || boss?.kind === 'boss',
+      hellstormActive: this.hellstormActive,
+      hellstormSec: this.hellstormElapsed,
       shardsRun: this.runState.shardsRun,
       shardsBanked: profile.coreShards,
       combo: this.combo,

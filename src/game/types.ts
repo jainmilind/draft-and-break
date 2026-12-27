@@ -155,6 +155,8 @@ export interface HudSnapshot {
   bossHp: number;
   bossMaxHp: number;
   bossIsFinal: boolean;
+  hellstormActive: boolean;
+  hellstormSec: number;
   shardsRun: number;
   shardsBanked: number;
   combo: number;
