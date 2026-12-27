@@ -820,7 +820,7 @@ export class VaultScene extends Phaser.Scene {
     } else if (kind === 'mirror') {
       mirrorBuild = this.captureMirrorBuild();
       tex = 'clone_unit';
-      radius = 24;
+      radius = 31;
       const endlessMult = wave > 10 ? Math.pow(1.24, wave - 10) : 1;
       const glassMult = mirrorBuild.hasGlassCannon ? 0.8 : 1.0;
       maxHp = Math.round(
@@ -1265,18 +1265,32 @@ export class VaultScene extends Phaser.Scene {
     const w = this.runState.getWeapon();
     this.fireCooldown = 1 / (w.fireRate * stats.fireRateMult);
 
-    const muzzleX = this.px + Math.cos(this.playerAngle) * 24;
-    const muzzleY = this.py + Math.sin(this.playerAngle) * 24;
+    const cosA = Math.cos(this.playerAngle);
+    const sinA = Math.sin(this.playerAngle);
+    const muzzleX = this.px + cosA * 24;
+    const muzzleY = this.py + sinA * 24;
+    const perpX = -sinA;
+    const perpY = cosA;
     const count = w.pellets;
 
     for (let i = 0; i < count; i++) {
-      const offset =
-        count === 1
-          ? (Math.random() - 0.5) * w.spreadRad
-          : ((i / (count - 1)) - 0.5) * w.spreadRad * 2 + (Math.random() - 0.5) * 0.03;
+      let sx = muzzleX;
+      let sy = muzzleY;
+      let offset = 0;
+      if (count === 1) {
+        offset = (Math.random() - 0.5) * w.spreadRad;
+      } else if (count === 2) {
+        // Dual guns fire crisp parallel twin barrels straight into the target!
+        const side = i === 0 ? -1 : 1;
+        sx += perpX * side * 6;
+        sy += perpY * side * 6;
+        offset = (Math.random() - 0.5) * 0.025;
+      } else {
+        offset = ((i / (count - 1)) - 0.5) * w.spreadRad * 1.45 + (Math.random() - 0.5) * 0.02;
+      }
       const a = this.playerAngle + offset;
       const sprite = this.add
-        .image(muzzleX, muzzleY, 'bullet_pill')
+        .image(sx, sy, 'bullet_pill')
         .setRotation(a)
         .setScale(0.75 * stats.bulletScale, 0.62 * stats.bulletScale)
         .setTint(w.colorNum)
@@ -1286,8 +1300,8 @@ export class VaultScene extends Phaser.Scene {
       this.bullets.push({
         sprite,
         fromPlayer: true,
-        x: muzzleX,
-        y: muzzleY,
+        x: sx,
+        y: sy,
         vx: Math.cos(a) * w.projectileSpeed,
         vy: Math.sin(a) * w.projectileSpeed,
         radius: w.bulletRadius * stats.bulletScale,
@@ -1997,17 +2011,33 @@ export class VaultScene extends Phaser.Scene {
     return false;
   }
 
+  private hasLineOfSight(x1: number, y1: number, x2: number, y2: number): boolean {
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const steps = Math.max(2, Math.floor(dist / 24));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      if (this.isPointBlocked(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 3)) return false;
+    }
+    return true;
+  }
+
   private findNearestEnemy(x: number, y: number): EnemyEntity | null {
-    let best: EnemyEntity | null = null;
-    let bestD = Infinity;
+    let bestVisible: EnemyEntity | null = null;
+    let bestVisibleD = Infinity;
+    let bestAny: EnemyEntity | null = null;
+    let bestAnyD = Infinity;
     for (const e of this.enemies) {
       const d = Math.hypot(e.x - x, e.y - y);
-      if (d < bestD) {
-        bestD = d;
-        best = e;
+      if (d < bestAnyD) {
+        bestAnyD = d;
+        bestAny = e;
+      }
+      if (d < bestVisibleD && this.hasLineOfSight(x, y, e.x, e.y)) {
+        bestVisibleD = d;
+        bestVisible = e;
       }
     }
-    return best;
+    return bestVisible ?? bestAny;
   }
 
   // --- VFX Helpers ---
